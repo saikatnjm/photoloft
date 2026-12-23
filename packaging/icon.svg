@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 140 140" width="1024" height="1024">
+  <title>Photoloft</title>
+  <!-- "Petal loft": a warm five-petal lens opening under a loft roof. Graphite & coral. -->
+  <rect width="140" height="140" rx="32" fill="#1c1d21"/>
+  <path d="M24 70 70 28l46 42" fill="none" stroke="#f2907a" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/>
+  <g transform="translate(70 88)">
+    <path transform="rotate(0)" fill="#f2907a" d="M0 0C-12-9-12-34 0-39C12-34 12-9 0 0Z"/>
+    <path transform="rotate(72)" fill="#f4b860" d="M0 0C-12-9-12-34 0-39C12-34 12-9 0 0Z"/>
+    <path transform="rotate(144)" fill="#e8a9a3" d="M0 0C-12-9-12-34 0-39C12-34 12-9 0 0Z"/>
+    <path transform="rotate(216)" fill="#c2553f" d="M0 0C-12-9-12-34 0-39C12-34 12-9 0 0Z"/>
+    <path transform="rotate(288)" fill="#d98b5f" d="M0 0C-12-9-12-34 0-39C12-34 12-9 0 0Z"/>
+    <circle r="6" fill="#1c1d21"/>
+  </g>
+</svg>

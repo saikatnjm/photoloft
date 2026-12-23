@@ -1,0 +1,260 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Photoloft – Free private photo organizer for Windows, Mac and Linux</title>
+<meta name="description" content="Photoloft is a free, open-source photo organizer for Windows, macOS and Linux. Your photos, at home on your computer: no cloud, no account, nothing uploaded. A private alternative to Google Photos, inspired by Picasa.">
+<meta name="keywords" content="photo organizer, google photos alternative, private photo manager, offline photo organizer, photo viewer, open source photo manager, photo organizer windows, photo organizer mac, photo organizer linux, back up photos">
+<meta name="robots" content="index, follow, max-image-preview:large">
+<meta name="theme-color" content="#15161a">
+<link rel="canonical" href="https://photoloft.pages.dev/">
+
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Photoloft">
+<meta property="og:locale" content="en_US">
+<meta property="og:url" content="https://photoloft.pages.dev/">
+<meta property="og:title" content="Photoloft – Your photos, at home on your computer">
+<meta property="og:description" content="A free, private photo organizer for Windows, Mac and Linux. No cloud, no account, nothing uploaded. Small, fast and open source.">
+<meta property="og:image" content="https://photoloft.pages.dev/og-image.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Photoloft logo: a small attic window with a photo in it, and the words Your photos, at home on your computer">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Photoloft – Your photos, at home on your computer">
+<meta name="twitter:description" content="A free, private photo organizer for Windows, Mac and Linux. No cloud, no account. Open source.">
+<meta name="twitter:image" content="https://photoloft.pages.dev/og-image.png">
+
+<link rel="icon" type="image/svg+xml" href="icon.svg">
+<link rel="icon" type="image/png" sizes="48x48" href="favicon-48.png">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "SoftwareApplication",
+      "name": "Photoloft",
+      "alternateName": ["Photoloft photo organizer", "Private Google Photos alternative"],
+      "description": "A free, open-source photo organizer for Windows, macOS and Linux. Browse, star, search and gently fix your photos without any cloud or account. Nothing is uploaded and your original files are never changed.",
+      "applicationCategory": "MultimediaApplication",
+      "operatingSystem": "Windows, macOS, Linux",
+      "softwareVersion": "0.1",
+      "license": "https://opensource.org/licenses/MIT",
+      "url": "https://photoloft.pages.dev/",
+      "downloadUrl": "https://github.com/saikatnjm/photoloft/releases/latest",
+      "screenshot": "https://photoloft.pages.dev/screenshot-library.jpg",
+      "image": "https://photoloft.pages.dev/og-image.png",
+      "isAccessibleForFree": true,
+      "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" },
+      "featureList": [
+        "Fast photo grid grouped by folder",
+        "Stars, search and a full-screen viewer",
+        "Gentle fixes that never change your original files",
+        "Reads old .picasa.ini stars and fixes",
+        "No cloud, no account, nothing uploaded",
+        "Back up anywhere (coming soon)"
+      ]
+    },
+    {
+      "@type": "FAQPage",
+      "mainEntity": [
+        { "@type": "Question", "name": "Is Photoloft free?",
+          "acceptedAnswer": { "@type": "Answer", "text": "Yes. It is free and open source under the MIT license. There are no ads, no trial and no paid tier." } },
+        { "@type": "Question", "name": "Does Photoloft upload my photos?",
+          "acceptedAnswer": { "@type": "Answer", "text": "No. There is no cloud and no account. Your photos are read from your own folders and stay on your computer." } },
+        { "@type": "Question", "name": "Will it move or change my files?",
+          "acceptedAnswer": { "@type": "Answer", "text": "No. Photoloft looks at your folders where they are. Fixes are saved inside Photoloft, never into your original file. Export a copy if you want a fixed version as a new file." } },
+        { "@type": "Question", "name": "Can I bring my old library?",
+          "acceptedAnswer": { "@type": "Answer", "text": "Yes. Just add your photo folders. It can read the .picasa.ini files an old Picasa install left in your folders, so your old stars and fixes come back." } },
+        { "@type": "Question", "name": "How do I back up my photos?",
+          "acceptedAnswer": { "@type": "Answer", "text": "Backup is coming soon. You will pick a destination (an external drive, a network folder, your own server or cloud storage you choose), click Back up now, or set it to run by itself." } }
+      ]
+    }
+  ]
+}
+</script>
+
+<style>
+:root{--sans:-apple-system,BlinkMacSystemFont,"SF Pro Display","Segoe UI",Inter,Roboto,sans-serif;--mono:ui-monospace,"SF Mono",Menlo,Consolas,monospace;
+--bg:#15161a;--panel:#1c1d21;--card:#25262b;--hov:#2f3036;--ink:#e9e6e2;--muted:#96938e;--accent:#f2907a;--fill:#c2553f;--on-fill:#fff;--edge:rgba(255,255,255,.09);--shadow:0 30px 80px rgba(0,0,0,.5),0 2px 8px rgba(0,0,0,.3);--bar:#2d2e34}
+@media(prefers-color-scheme:light){:root{--bg:#faf8f5;--panel:#f2eee9;--card:#fff;--hov:#ebe5de;--ink:#1d1c1a;--muted:#6c6862;--accent:#c2553f;--edge:rgba(29,28,26,.12);--shadow:0 30px 70px rgba(80,50,30,.18),0 2px 8px rgba(80,50,30,.08);--bar:#ece7e1}}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth;scroll-padding-top:70px}
+body{margin:0;background:var(--bg);color:var(--ink);font:18px/1.5 var(--sans);-webkit-font-smoothing:antialiased;overflow-x:hidden}
+a{color:var(--accent)}
+h1,h2,h3,p{margin:0}
+h1,h2{letter-spacing:-.035em;line-height:1.05;font-weight:700}
+code{font-family:var(--mono);background:var(--card);border:1px solid var(--edge);padding:1px 6px;border-radius:6px;font-size:.88em}
+:focus-visible{outline:2px solid var(--accent);outline-offset:3px;border-radius:6px}
+.wrap{max-width:1000px;margin:0 auto;padding:0 24px}.wide{max-width:1180px}
+.skip{position:absolute;left:-999px}.skip:focus{left:16px;top:12px;z-index:99;background:var(--bg);padding:8px 12px;border-radius:8px}
+.nav{position:sticky;top:0;z-index:20;background:color-mix(in srgb,var(--bg) 72%,transparent);-webkit-backdrop-filter:saturate(180%) blur(20px);backdrop-filter:saturate(180%) blur(20px);border-bottom:1px solid var(--edge)}
+.nav .wrap{display:flex;align-items:center;gap:4px;height:54px}
+.brand{display:flex;align-items:center;gap:9px;font-weight:650;font-size:17px;color:var(--ink);text-decoration:none;margin-right:auto;letter-spacing:-.01em}
+.brand img{width:26px;height:26px}
+.nav a.l{color:var(--muted);font-size:14px;padding:6px 11px;border-radius:8px;text-decoration:none}
+.nav a.l:hover{color:var(--ink)}
+.nav a.cta{background:var(--fill);color:#fff;font-weight:600;border-radius:999px;padding:6px 15px;margin-left:6px}
+section{padding:96px 0 0;text-align:center}
+.hero{padding-top:64px}
+.logo{width:76px;height:76px}
+h1{font-size:clamp(40px,7vw,76px);margin:22px auto 0;max-width:19ch;text-wrap:balance}
+h1 em,h2 em{font-style:normal;color:var(--accent)}
+.lead{font-size:clamp(18px,2.4vw,22px);color:var(--muted);max-width:560px;margin:20px auto 30px;line-height:1.4}
+.dl{display:flex;gap:12px;justify-content:center;flex-wrap:wrap}
+.btn{display:inline-flex;align-items:center;justify-content:center;padding:13px 28px;border-radius:999px;font-weight:600;font-size:17px;text-decoration:none;color:var(--on-fill);background:var(--fill);transition:transform .2s,filter .2s}
+.btn:hover{filter:brightness(1.1);transform:translateY(-1px)}
+.btn.alt{background:var(--card);color:var(--ink);border:1px solid var(--edge)}
+.dl.one .btn:not(.me){display:none}.dl.one.all .btn{display:inline-flex}
+.link{display:inline-block;margin-top:16px;font-size:16px;text-decoration:none}.link:hover{text-decoration:underline}
+.small{font-size:14px;color:var(--muted);margin-top:14px}
+h2{font-size:clamp(30px,5.4vw,54px);max-width:18ch;margin:0 auto}
+.sub{color:var(--muted);font-size:clamp(17px,2vw,20px);max-width:520px;margin:16px auto 0;line-height:1.4}
+.soon{display:inline-block;margin-left:6px;padding:1px 9px;border-radius:999px;font:600 11.5px var(--sans);letter-spacing:.04em;text-transform:uppercase;vertical-align:.2em;color:var(--accent);border:1px solid color-mix(in srgb,var(--accent) 45%,transparent)}
+.rust{background:var(--panel);border-block:1px solid var(--edge);margin-top:96px;padding:90px 0}
+.nums{display:grid;grid-template-columns:repeat(3,1fr);gap:16px;margin-top:48px}
+.num b{display:block;font-size:clamp(38px,6.5vw,66px);letter-spacing:-.04em;line-height:1;font-weight:700}
+.num span{display:block;color:var(--muted);font-size:16px;margin-top:10px}
+.faq{max-width:700px;margin:40px auto 0;text-align:left;border-top:1px solid var(--edge)}
+details{border-bottom:1px solid var(--edge)}
+summary{cursor:pointer;padding:20px 0;font-weight:600;font-size:19px;list-style:none;display:flex;justify-content:space-between;gap:14px}
+summary::-webkit-details-marker{display:none}
+summary::after{content:"+";color:var(--muted);font:300 26px/1 var(--sans);transition:transform .25s}
+details[open] summary::after{transform:rotate(45deg)}
+details p{margin:0 0 20px;color:var(--muted);font-size:17px}
+footer{padding:100px 0 50px;color:var(--muted);font-size:14px;text-align:center}
+footer p{margin:6px 0}footer .fine{font-size:12.5px;opacity:.85}
+.rv{opacity:0;transform:translateY(8px);transition:opacity .6s ease-out,transform .6s ease-out}
+.rv.in{opacity:1;transform:none}
+@media(max-width:700px){.nums{grid-template-columns:1fr;gap:36px}}
+@media(max-width:600px){.nav a.l:not(.cta){display:none}section{padding-top:72px}.hero{padding-top:44px}.rust{margin-top:72px;padding:70px 0}.btn{width:100%}body{font-size:17px}}
+@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}.rv{opacity:1;transform:none;transition:none}.btn{transition:none}}
+</style>
+<link rel="stylesheet" href="demo.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="nav"><div class="wrap">
+<a class="brand" href="./" aria-label="Photoloft home"><img src="icon.svg" alt="" width="26" height="26">Photoloft</a>
+<a class="l" href="#demo">Live demo</a><a class="l" href="#rust">Built in Rust</a><a class="l" href="#faq">FAQ</a>
+<a class="l cta" href="#download">Download</a>
+</div></header>
+<main id="main">
+<section class="hero wrap" aria-labelledby="title">
+<img class="logo" src="icon.svg" width="76" height="76" alt="Photoloft logo">
+<h1 id="title">Your photos, <em>at home</em> on your computer.</h1>
+<p class="lead">A love letter to Picasa, rebuilt for today. Fast, simple, private.</p>
+<div class="dl" id="download">
+<a class="btn" data-os="win" href="https://github.com/saikatnjm/photoloft/releases/latest">Download for Windows</a>
+<a class="btn" data-os="mac" href="https://github.com/saikatnjm/photoloft/releases/latest">Download for Mac</a>
+<a class="btn" data-os="linux" href="https://github.com/saikatnjm/photoloft/releases/latest">Download for Linux</a>
+</div>
+<a class="link" href="#demo">Try the live demo ↓</a>
+<p class="small" id="other" hidden><a href="#download" id="otherlink">Other systems</a></p>
+</section>
+
+<section class="wrap wide demo-sec" id="demo" aria-labelledby="demo-h" style="padding-top:56px">
+<h2 id="demo-h" style="font-size:clamp(22px,3.4vw,32px);max-width:none">This is the real layout. Click around.</h2>
+<div id="pl-root" class="pl-root" aria-label="Interactive Photoloft demo"></div>
+<div class="pl-under">
+<button type="button" class="btn alt pl-own" id="pl-own">Try it with your own photos</button>
+<button type="button" class="pl-reset" id="pl-reset" hidden>Reset demo</button>
+<span class="pl-priv">Your photos stay in your browser. Nothing is uploaded.</span>
+<span class="pl-cred"><button type="button" id="pl-cbtn" aria-expanded="false" aria-controls="pl-clist">Photo credits</button></span>
+</div>
+<ul class="pl-credits" id="pl-clist" hidden></ul>
+<input type="file" id="pl-file" accept="image/*" multiple hidden>
+<noscript><p class="small">The live demo needs JavaScript.</p></noscript>
+</section>
+
+<section class="wrap wide feats" aria-label="What it does">
+<div class="feat rv">
+<div class="vis cmp" id="cmp" aria-label="Before and after comparison">
+<img class="b" alt="" width="1200" height="800" decoding="async"><img class="a" alt="" width="1200" height="800" decoding="async">
+<span class="tag l">Before</span><span class="tag r">After</span><i class="hd" aria-hidden="true"></i>
+<input type="range" min="0" max="100" value="50" aria-label="Drag to compare before and after">
+</div>
+<div class="cap"><h3>One click makes it pop.</h3><p>Fixes never touch your original.</p></div>
+</div>
+<div class="feat flip rv">
+<div class="vis strip" id="strip" aria-hidden="true"></div>
+<div class="cap"><h3>Every photo, one fast grid.</h3><p>Star the best. Find any in seconds.</p></div>
+</div>
+<div class="feat rv">
+<div class="vis lock"><svg viewBox="0 0 64 64" width="92" height="92" aria-hidden="true"><rect x="12" y="28" width="40" height="28" rx="6" fill="var(--fill)"/><path d="M20 28v-7a12 12 0 0 1 24 0v7" fill="none" stroke="var(--accent)" stroke-width="5" stroke-linecap="round"/><circle cx="32" cy="42" r="4" fill="#fff"/></svg>
+<ul><li>No account</li><li>No cloud</li><li>No tracking</li></ul></div>
+<div class="cap"><h3>Nothing leaves your computer.</h3><p>Your pictures are yours alone.</p></div>
+</div>
+<div class="feat flip rv">
+<div class="vis lock"><svg viewBox="0 0 64 64" width="92" height="92" aria-hidden="true"><path d="M10 40a14 14 0 0 1 4-27 18 18 0 0 1 34 4 12 12 0 0 1 2 23z" fill="var(--card)" stroke="var(--accent)" stroke-width="3"/><path d="M32 52V30m0 0-8 8m8-8 8 8" fill="none" stroke="var(--accent)" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
+<div class="cap"><h3>Back up anywhere you choose. <span class="soon">Coming soon</span></h3><p>A drive, a folder or your own server.</p></div>
+</div>
+</section>
+
+<section class="rust" id="rust" aria-labelledby="rust-h"><div class="wrap">
+<h2 id="rust-h" class="rv">Built in <em>Rust.</em></h2>
+<p class="sub rv">Native, not a web page in disguise.</p>
+<div class="nums">
+<div class="num rv"><b>~12 MB</b><span>download</span></div>
+<div class="num rv"><b>&lt; 1 sec</b><span>to open</span></div>
+<div class="num rv"><b>~110 MB</b><span>of memory</span></div>
+</div>
+</div></section>
+
+<div class="wrap">
+<section id="faq" aria-labelledby="faq-h">
+<h2 id="faq-h" class="rv">Questions</h2>
+<div class="faq rv">
+<details><summary>Is it free?</summary><p>Yes. Photoloft is free and open source (MIT license). No ads, no trial, no paid tier.</p></details>
+<details><summary>Does it upload my photos?</summary><p>No. There is no cloud and no account. Photoloft only reads the folders you point it at, and your pictures stay on your computer.</p></details>
+<details><summary>Will it move or change my files?</summary><p>No. It looks at your folders where they are. Fixes are saved inside Photoloft, never into your original file. Use <b>Export a copy</b> if you want a fixed version as a new file.</p></details>
+<details><summary>Can I bring my old library?</summary><p>Yes. Add your photo folders and you are done. It can read the <code>.picasa.ini</code> files an old Picasa install left in your folders, so your old stars and fixes come back.</p></details>
+<details><summary>How do I back up?</summary><p>Backup is coming soon. You will pick a destination (an external drive, a network folder, your own server or cloud storage you choose), click <b>Back up now</b>, or set it to run automatically. Until then, simply copy your photo folders as you always have: Photoloft never hides them.</p></details>
+<details><summary>Which photos does it open?</summary><p>JPEG, PNG, WebP, GIF, BMP and TIFF today. RAW support is planned.</p></details>
+<details><summary>Is it affiliated with Google?</summary><p>No. Photoloft is an independent project and is not affiliated with or endorsed by Google.</p></details>
+</div>
+</section>
+
+<section aria-labelledby="end-h">
+<h2 id="end-h" class="rv">Bring your photos <em>home.</em></h2>
+<p class="sub rv" style="margin-bottom:32px">Free, small and private.</p>
+<div class="dl rv" id="download2">
+<a class="btn" data-os="win" href="https://github.com/saikatnjm/photoloft/releases/latest">Download for Windows</a>
+<a class="btn" data-os="mac" href="https://github.com/saikatnjm/photoloft/releases/latest">Download for Mac</a>
+<a class="btn" data-os="linux" href="https://github.com/saikatnjm/photoloft/releases/latest">Download for Linux</a>
+</div>
+</section>
+</div>
+</main>
+<footer><div class="wrap">
+<p><a href="https://github.com/saikatnjm/photoloft">★ Star on GitHub</a> · <a href="https://buymeacoffee.com/njmsaikat">Buy me a coffee ☕</a> · <a href="https://github.com/saikatnjm/photoloft/blob/main/LICENSE">MIT license</a></p>
+<p class="fine">Photoloft is an independent open-source project, not affiliated with or endorsed by Google. Picasa is a trademark of Google LLC.</p>
+</div></footer>
+<script>
+(function(){
+var p=(navigator.userAgent||"").toLowerCase(),
+os=/android|iphone|ipad|ipod/.test(p)?"":/win/.test(p)?"win":/mac/.test(p)?"mac":/linux|x11|cros/.test(p)?"linux":"";
+var dls=document.querySelectorAll(".dl");
+if(os){
+ dls.forEach(function(d){
+  var m=d.querySelector('[data-os="'+os+'"]');if(!m)return;
+  m.classList.add("me");d.classList.add("one");
+  d.querySelectorAll(".btn:not(.me)").forEach(function(b){b.classList.add("alt")});
+ });
+ var o=document.getElementById("other"),l=document.getElementById("otherlink");
+ o.hidden=false;
+ l.addEventListener("click",function(e){e.preventDefault();dls.forEach(function(d){d.classList.add("all")});o.hidden=true;});
+}
+var r=document.querySelectorAll(".rv");
+if("IntersectionObserver" in window&&!matchMedia("(prefers-reduced-motion: reduce)").matches){
+ var io=new IntersectionObserver(function(es){es.forEach(function(e){if(e.isIntersecting){e.target.classList.add("in");io.unobserve(e.target)}})},{threshold:.12});
+ r.forEach(function(e){io.observe(e)});
+}else r.forEach(function(e){e.classList.add("in")});
+})();
+</script>
+<script src="demo.js" defer></script>
+<script src="signature.js" defer></script>
+</body>
+</html>

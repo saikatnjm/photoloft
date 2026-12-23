@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Photoloft
+GenericName=Photo Organizer
+Comment=Your photos, at home on your computer
+Exec=photoloft
+Icon=photoloft
+Terminal=false
+Categories=Graphics;Photography;Viewer;
+Keywords=photos;pictures;gallery;album;organizer;viewer;picasa;
+StartupWMClass=photoloft

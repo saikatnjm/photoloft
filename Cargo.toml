@@ -1,0 +1,27 @@
+[package]
+name = "photoloft"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "A fast, local-first photo organizer in native Rust: Picasa's spirit, no cloud, no WebView."
+
+[dependencies]
+eframe = { version = "0.38.0", default-features = false, features = ["glow", "x11", "wayland", "default_fonts"] }
+# Only the decoders people's photo folders actually hold; no rayon (Photoloft runs its own small worker pool).
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif", "bmp", "tiff"] }
+# The library index. Bundled: one binary, no system SQLite needed on Windows or macOS.
+rusqlite = { version = "0.37", features = ["bundled"] }
+
+# Linux on Wayland (GNOME): a proper title bar with readable buttons (same as Apiferry's native app).
+[target.'cfg(target_os = "linux")'.dependencies]
+winit = { version = "0.30", default-features = false, features = ["wayland-csd-adwaita", "wayland-dlopen"] }
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+strip = true
+
+# Decoding photos in a debug build is painfully slow; optimise the image crates even there.
+[profile.dev.package."*"]
+opt-level = 2

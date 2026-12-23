@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 630" width="1200" height="630">
+  <rect width="1200" height="630" fill="#15161a"/>
+  <circle cx="1040" cy="560" r="340" fill="#1c1d21"/>
+  <g transform="translate(110 205) scale(1.57)">
+    <rect width="140" height="140" rx="32" fill="#1c1d21"/>
+    <path d="M24 70 70 28l46 42" fill="none" stroke="#f2907a" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/>
+    <g transform="translate(70 88)">
+      <path transform="rotate(0)" fill="#f2907a" d="M0 0C-12-9-12-34 0-39C12-34 12-9 0 0Z"/>
+      <path transform="rotate(72)" fill="#f4b860" d="M0 0C-12-9-12-34 0-39C12-34 12-9 0 0Z"/>
+      <path transform="rotate(144)" fill="#e8a9a3" d="M0 0C-12-9-12-34 0-39C12-34 12-9 0 0Z"/>
+      <path transform="rotate(216)" fill="#c2553f" d="M0 0C-12-9-12-34 0-39C12-34 12-9 0 0Z"/>
+      <path transform="rotate(288)" fill="#d98b5f" d="M0 0C-12-9-12-34 0-39C12-34 12-9 0 0Z"/>
+      <circle r="6" fill="#1c1d21"/>
+    </g>
+  </g>
+  <g font-family="Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif">
+    <text x="390" y="290" font-size="96" font-weight="700" fill="#e9e6e2" letter-spacing="-2">Photoloft</text>
+    <text x="394" y="360" font-size="38" fill="#f2907a">Your photos, at home on your computer.</text>
+    <text x="394" y="420" font-size="26" fill="#96938e">Free · open source · built in Rust · Windows, Mac and Linux</text>
+  </g>
+</svg>

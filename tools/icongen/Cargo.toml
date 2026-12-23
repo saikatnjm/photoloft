@@ -1,0 +1,14 @@
+# Renders the logo SVGs in packaging/ into every PNG size, the Windows .ico and the website's
+# share image. A tool for releases only: its own workspace, never part of the app.
+#   cargo run --release --manifest-path tools/icongen/Cargo.toml
+[package]
+name = "icongen"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[dependencies]
+resvg = { version = "0.49", default-features = false, features = ["text", "system-fonts"] }
+image = { version = "0.25", default-features = false, features = ["png", "ico"] }

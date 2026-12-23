@@ -1,0 +1,5 @@
+User-agent: *
+Allow: /
+
+# Base URL lives here and in sitemap.xml, index.html (canonical, og:, JSON-LD). Change them together.
+Sitemap: https://photoloft.pages.dev/sitemap.xml
