@@ -41,7 +41,7 @@
     '<button type="button" class="pl-b" id="v-prev" aria-label="Previous photo">‹ Previous</button>' +
     '<span class="pl-vcount" id="v-count"></span>' +
     '<button type="button" class="pl-b" id="v-next" aria-label="Next photo">Next ›</button></div>' +
-    '<div class="pl-vbody"><div class="pl-stage" id="v-stage"><img id="v-img" alt="">' +
+    '<div class="pl-vbody"><div class="pl-stage" id="v-stage"><img id="v-img" alt=""><span class="pl-zm" id="v-zm" hidden></span>' +
     '<button type="button" class="pl-ba" id="v-ba" aria-label="Hold to see the original">Hold: before / after</button></div>' +
     '<aside class="pl-fix" aria-label="Basic fixes"><p class="pl-h t">Basic fixes</p>' +
     '<div class="r"><button type="button" class="pl-b" id="f-l">↺ Rotate left</button><button type="button" class="pl-b" id="f-r">↻ Rotate right</button></div>' +
@@ -82,8 +82,9 @@
     folders.forEach(function (f) {
       var sec = el("section"), h = el("div", "pl-gh"), g = el("div", "pl-grid");
       h.appendChild(el("h3", null, f.name)); f.meta = el("span"); h.appendChild(f.meta);
-      f.items.forEach(function (p) {
+      f.items.forEach(function (p, i) {
         var b = el("button", "pl-cell"), im = new Image();
+        b.style.setProperty("--i", Math.min(i, 14));
         b.type = "button"; b.tabIndex = -1; p.k = photos.push(p) - 1; b.dataset.k = p.k;
         im.alt = ""; im.loading = "lazy"; im.decoding = "async";
         im.width = 360; im.height = Math.round(360 * p.h / p.w); im.src = p.thumb;
@@ -95,8 +96,9 @@
       sec.appendChild(h); sec.appendChild(g); f.sec = sec; main.appendChild(sec);
     });
     var fl = $("pl-folders"); fl.textContent = "";
+    pill = el("div", "pl-pill"); pill.setAttribute("aria-hidden", "true"); fl.appendChild(pill); curF = null;
     folders.forEach(function (f) {
-      var b = el("button"); b.type = "button";
+      var b = el("button"); b.type = "button"; f.btn = b;
       b.appendChild(el("span", null, f.name)); b.appendChild(el("em", null, String(f.items.length)));
       b.onclick = function () { goFolder(f); };
       fl.appendChild(b);
@@ -130,6 +132,8 @@
     $("pl-s1").textContent = plural(n, "photo") + " · " + stars + " starred";
     if (sel && !sel.ok) sel = vis()[0] || null;
     mark();
+    $("pl-all").classList.toggle("on", !starOnly); $("pl-nst").classList.toggle("on", starOnly);
+    if (typeof spy === "function" && pill) { curF = null; requestAnimationFrame(spy); }
   }
 
   function mark() {
@@ -153,10 +157,69 @@
       } }
   }
 
+  // ---- which folder you are in: a pill that glides in the sidebar (a chip on phones),
+  // kept in step with scrolling, and a Mac-style glide from folder to folder.
+  var pill = null, curF = null, spyLock = false, glideId = 0, narrow = matchMedia("(max-width:700px)");
+
+  function setActive(f) {
+    if (curF === f) return;
+    curF = f;
+    folders.forEach(function (g) { if (g.btn) { g.btn.classList.toggle("on", g === f); g.btn.setAttribute("aria-current", g === f ? "true" : "false"); } });
+    if (!pill) return;
+    if (!f || !f.btn) { pill.style.opacity = 0; return; }
+    var first = pill.style.opacity !== "1";
+    if (first) pill.style.transition = "none";
+    pill.style.transform = "translateY(" + f.btn.offsetTop + "px)";
+    pill.style.height = f.btn.offsetHeight + "px";
+    pill.style.opacity = 1;
+    if (first) { void pill.offsetWidth; pill.style.transition = ""; }
+    if (narrow.matches) {
+      var side = f.btn.closest(".pl-side");
+      if (side) side.scrollTo({ left: f.btn.offsetLeft - (side.clientWidth - f.btn.offsetWidth) / 2, behavior: calm ? "auto" : "smooth" });
+    }
+  }
+
+  function spy() {
+    var shown = folders.filter(function (f) { return f.sec && !f.sec.hidden; }), at = main.scrollTop + 24, cur = shown[0] || null;
+    if (main.scrollTop + main.clientHeight >= main.scrollHeight - 2) cur = shown[shown.length - 1] || cur;
+    else shown.forEach(function (f) { if (f.sec.offsetTop <= at) cur = f; });
+    setActive(cur);
+  }
+  var spyQueued = false;
+  main.addEventListener("scroll", function () {
+    if (spyLock || spyQueued) return;
+    spyQueued = true; requestAnimationFrame(function () { spyQueued = false; if (!spyLock) spy(); });
+  }, { passive: true });
+
+  function ease(t) { return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2; }
+
+  function glide(to, done) {
+    var from = main.scrollTop, d = to - from, id = ++glideId;
+    to = Math.max(0, Math.min(to, main.scrollHeight - main.clientHeight)); d = to - from;
+    if (calm || Math.abs(d) < 2) { main.scrollTop = to; done(); return; }
+    var dur = Math.min(760, 420 + Math.abs(d) * 0.12), t0 = performance.now();
+    var stop = function () { glideId++; };
+    main.addEventListener("wheel", stop, { once: true, passive: true });
+    main.addEventListener("touchstart", stop, { once: true, passive: true });
+    (function step(now) {
+      if (id !== glideId) { done(); return; }
+      var t = Math.min(1, (now - t0) / dur);
+      main.scrollTop = from + d * ease(t);
+      if (t < 1) requestAnimationFrame(step); else { main.removeEventListener("wheel", stop); main.removeEventListener("touchstart", stop); done(); }
+    })(t0);
+  }
+
+  function arrive(f) {
+    if (calm) return;
+    f.sec.classList.remove("arrive"); void f.sec.offsetWidth; f.sec.classList.add("arrive");
+    clearTimeout(f.arriveT); f.arriveT = setTimeout(function () { f.sec.classList.remove("arrive"); }, 1100);
+  }
+
   function goFolder(f) {
     if (f.sec.hidden) { qEl.value = ""; starOnly = false; stBtn.setAttribute("aria-pressed", "false"); refresh(); }
-    main.scrollTo({ top: f.sec.offsetTop - 8, behavior: calm ? "auto" : "smooth" });
     var first = f.items.filter(function (p) { return p.ok; })[0]; if (first) select(first, false);
+    spyLock = true; setActive(f);
+    glide(f.sec.offsetTop - 4, function () { spyLock = false; arrive(f); });
   }
 
   function toggleStar(p) { p.star = !p.star; applyThumb(p); refresh(); if (vp === p) sync(); }
@@ -195,6 +258,13 @@
   $("pl-all").onclick = function () { starOnly = false; qEl.value = ""; stBtn.setAttribute("aria-pressed", "false"); refresh(); main.scrollTo({ top: 0 }); };
   $("pl-nst").onclick = function () { starOnly = true; stBtn.setAttribute("aria-pressed", "true"); refresh(); main.scrollTo({ top: 0 }); };
   $("pl-size").addEventListener("input", function () { main.style.setProperty("--cell", this.value + "px"); });
+  // Ctrl + wheel (or a trackpad pinch) resizes the thumbnails, like the Size slider.
+  main.addEventListener("wheel", function (e) {
+    if (!e.ctrlKey) return;
+    e.preventDefault();
+    var sz = $("pl-size"), v = Math.max(90, Math.min(260, Math.round(+sz.value * Math.exp(-e.deltaY * 0.01))));
+    sz.value = v; main.style.setProperty("--cell", v + "px");
+  }, { passive: false });
 
   /* ---- viewer ---- */
   function open(p) {
@@ -213,6 +283,7 @@
     $("v-count").textContent = (i + 1) + " of " + l.length;
     vimg.alt = p.name + " in " + p.f.name;
     vimg.classList.toggle("blur", !thumbOnly);
+    zoom = 1; panX = panY = 0;
     vimg.src = p.thumb; sync();
     if (!thumbOnly) {
       var im = new Image();
@@ -227,7 +298,10 @@
     var p = vp, e = p.e, odd = Math.abs(e.deg / 90) % 2 === 1, W = stage.clientWidth - 24, H = stage.clientHeight - 24;
     var sc = Math.min(2, Math.min((odd ? H : W) / p.w, (odd ? W : H) / p.h)), st = vimg.style;
     st.width = p.w * sc + "px"; st.height = p.h * sc + "px";
-    st.transform = "translate(-50%,-50%) rotate(" + e.deg + "deg)";
+    vw = (odd ? p.h : p.w) * sc; vh = (odd ? p.w : p.h) * sc; clampPan();
+    st.transform = "translate(-50%,-50%) translate(" + panX + "px," + panY + "px) scale(" + zoom + ") rotate(" + e.deg + "deg)";
+    var zm = $("v-zm"); zm.hidden = zoom <= 1.001; zm.textContent = zoom.toFixed(1) + "×  ·  double-click to fit";
+    stage.classList.toggle("zoomed", zoom > 1.001);
     st.filter = ba ? "none" : filt(e);
     var cp = "none";
     if (e.crop && !ba) {
@@ -261,6 +335,41 @@
   $("f-fill").addEventListener("input", function () { var v = this.value / 100; edit(function (e) { e.fill = v; }); });
   $("f-fx").addEventListener("click", function (ev) { var b = ev.target.closest("button"); if (b) edit(function (e) { e.fx = b.dataset.fx; }); });
   $("f-undo").onclick = function () { vp.e = newEdit(); applyThumb(vp); sync(); };
+  // ---- zoom: mouse wheel or trackpad pinch zooms around the pointer, drag pans, double-click toggles
+  var zoom = 1, panX = 0, panY = 0, vw = 0, vh = 0, drag = null;
+  function clampPan() {
+    var lx = Math.max(0, (vw * zoom - stage.clientWidth) / 2), ly = Math.max(0, (vh * zoom - stage.clientHeight) / 2);
+    panX = Math.max(-lx, Math.min(lx, panX)); panY = Math.max(-ly, Math.min(ly, panY));
+    if (zoom <= 1.001) { zoom = 1; panX = panY = 0; }
+  }
+  function zoomAt(nz, x, y, smooth) {
+    nz = Math.max(1, Math.min(4, nz));
+    var r = stage.getBoundingClientRect(), rx = x - (r.left + r.width / 2 + panX), ry = y - (r.top + r.height / 2 + panY);
+    panX += rx - rx * nz / zoom; panY += ry - ry * nz / zoom; zoom = nz;
+    stage.classList.toggle("live", !smooth); paint();
+  }
+  stage.addEventListener("wheel", function (e) {
+    if (!vp) return;
+    var dy = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY;
+    if (zoom <= 1.001 && dy > 0) return; // zooming out at fit: let the page scroll
+    e.preventDefault();
+    zoomAt(zoom * Math.exp(-dy * (e.ctrlKey ? 0.01 : 0.0015)), e.clientX, e.clientY, false);
+  }, { passive: false });
+  stage.addEventListener("dblclick", function (e) {
+    if (!vp) return;
+    if (zoom > 1.01) { zoom = 1; panX = panY = 0; stage.classList.remove("live"); paint(); }
+    else zoomAt(2.5, e.clientX, e.clientY, true);
+  });
+  stage.addEventListener("pointerdown", function (e) {
+    if (zoom <= 1.001 || e.button !== 0) return;
+    drag = { x: e.clientX, y: e.clientY, px: panX, py: panY }; stage.setPointerCapture(e.pointerId); stage.classList.add("live", "grabbing");
+  });
+  stage.addEventListener("pointermove", function (e) {
+    if (!drag) return;
+    panX = drag.px + e.clientX - drag.x; panY = drag.py + e.clientY - drag.y; paint();
+  });
+  ["pointerup", "pointercancel"].forEach(function (t) { stage.addEventListener(t, function () { drag = null; stage.classList.remove("grabbing"); }); });
+
   var bab = $("v-ba");
   function hold(v) { if (ba !== v) { ba = v; paint(); } }
   bab.addEventListener("pointerdown", function (e) { e.preventDefault(); hold(true); });

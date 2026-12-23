@@ -116,3 +116,31 @@
 @media(prefers-reduced-motion:reduce){.pl-view{animation:none}.pl-root button{transition:none}}
 .pl-fix .r3 .pl-b{flex:auto;white-space:nowrap;padding:5px 8px}
 .pl-main,.pl-side,.pl-top,.pl-fix{-webkit-user-select:none;user-select:none}.pl-main img{-webkit-user-drag:none}
+
+/* sidebar: the folder you are in */
+#pl-folders{position:relative}
+.pl-pill{position:absolute;left:0;right:0;top:0;border-radius:7px;background:rgba(242,144,122,.13);box-shadow:inset 0 0 0 1px rgba(242,144,122,.22);opacity:0;pointer-events:none;transition:transform .42s cubic-bezier(.2,.85,.25,1),height .42s cubic-bezier(.2,.85,.25,1),opacity .2s}
+#pl-folders button{position:relative;z-index:1;transition:color .25s}
+#pl-folders button.on,#pl-folders button.on:hover{background:none;color:#fff}
+#pl-folders button.on em{color:var(--accent)}
+.pl-side>button.on{background:var(--card)}
+/* arriving at a folder: the title settles, its photos rise in */
+.arrive .pl-gh h3{animation:plTitle .6s cubic-bezier(.2,.85,.25,1)}
+.arrive .pl-cell{animation:plUp .55s cubic-bezier(.2,.85,.25,1) both;animation-delay:calc(var(--i,0)*26ms)}
+@keyframes plTitle{0%{opacity:.35;transform:translateY(8px);color:var(--accent)}60%{color:var(--accent)}100%{opacity:1;transform:none}}
+@keyframes plUp{from{opacity:0;transform:translateY(14px) scale(.965)}to{opacity:1;transform:none}}
+@media(max-width:700px){.pl-pill{display:none}.pl-side{position:relative}#pl-folders button.on{background:rgba(242,144,122,.16);border-color:rgba(242,144,122,.45);color:#fff}#pl-folders button{transition:background .25s,border-color .25s,color .25s}}
+@media(prefers-reduced-motion:reduce){.pl-pill{transition:none}.arrive .pl-gh h3,.arrive .pl-cell{animation:none}}
+.pl-main section{padding:0;text-align:left}
+
+/* viewer zoom */
+.pl-stage.zoomed{cursor:grab}.pl-stage.grabbing{cursor:grabbing}
+.pl-stage.live img{transition:filter .2s,clip-path .2s}
+.pl-zm{position:absolute;right:12px;bottom:12px;z-index:3;background:rgba(0,0,0,.6);color:#fff;font-size:12px;padding:4px 10px;border-radius:999px;-webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px);pointer-events:none}
+/* pointers that say what a click does (matches the app) */
+.pl-root .pl-cell{cursor:default}
+.pl-root button:disabled,.pl-root [aria-disabled=true]{cursor:default}
+.pl-root input[type=range],.pl-root label[for],.pl-root input[type=file]+label{cursor:pointer}
+.pl-root input[type=search]{cursor:text}
+.pl-stage{cursor:zoom-in}.pl-stage.zoomed{cursor:grab}.pl-stage.grabbing,.pl-stage.grabbing img{cursor:grabbing}
+.pl-stage .pl-ba{cursor:pointer}

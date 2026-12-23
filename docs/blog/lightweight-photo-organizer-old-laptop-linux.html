@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>A lightweight photo organizer for old laptops and Linux</title>
+<meta name="description" content="Heavy photo apps crawl on old laptops. How to pick a light photo organizer for Windows, Mac or Linux, and where Photoloft (12 MB, under a second) fits.">
+<meta name="robots" content="index, follow, max-image-preview:large">
+<meta name="theme-color" content="#15161a">
+<link rel="canonical" href="https://photoloft.pages.dev/blog/lightweight-photo-organizer-old-laptop-linux.html">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Photoloft">
+<meta property="og:locale" content="en_US">
+<meta property="og:url" content="https://photoloft.pages.dev/blog/lightweight-photo-organizer-old-laptop-linux.html">
+<meta property="og:title" content="A lightweight photo organizer for old laptops and Linux">
+<meta property="og:description" content="Heavy photo apps crawl on old laptops. How to pick a light photo organizer for Windows, Mac or Linux, and where Photoloft (12 MB, under a second) fits.">
+<meta property="og:image" content="https://photoloft.pages.dev/og-image.png">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="A lightweight photo organizer for old laptops and Linux">
+<meta name="twitter:description" content="Heavy photo apps crawl on old laptops. How to pick a light photo organizer for Windows, Mac or Linux, and where Photoloft (12 MB, under a second) fits.">
+<meta name="twitter:image" content="https://photoloft.pages.dev/og-image.png">
+<link rel="icon" type="image/svg+xml" href="../icon.svg">
+<link rel="icon" type="image/png" sizes="48x48" href="../favicon-48.png">
+<link rel="apple-touch-icon" href="../apple-touch-icon.png">
+<script type="application/ld+json">{"@context": "https://schema.org", "@type": "BlogPosting", "headline": "A lightweight photo organizer for old laptops and Linux", "description": "Heavy photo apps crawl on old laptops. How to pick a light photo organizer for Windows, Mac or Linux, and where Photoloft (12 MB, under a second) fits.", "datePublished": "2026-12-23", "dateModified": "2026-12-23", "url": "https://photoloft.pages.dev/blog/lightweight-photo-organizer-old-laptop-linux.html", "mainEntityOfPage": "https://photoloft.pages.dev/blog/lightweight-photo-organizer-old-laptop-linux.html", "image": "https://photoloft.pages.dev/og-image.png", "inLanguage": "en", "author": {"@type": "Organization", "name": "Photoloft"}, "publisher": {"@type": "Organization", "name": "Photoloft", "url": "https://photoloft.pages.dev/"}}</script>
+<script type="application/ld+json">{"@context": "https://schema.org", "@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Photoloft", "item": "https://photoloft.pages.dev/"}, {"@type": "ListItem", "position": 2, "name": "Blog", "item": "https://photoloft.pages.dev/blog/index.html"}, {"@type": "ListItem", "position": 3, "name": "A lightweight photo organizer for old laptops and Linux", "item": "https://photoloft.pages.dev/blog/lightweight-photo-organizer-old-laptop-linux.html"}]}</script>
+<script type="application/ld+json">{"@context": "https://schema.org", "@type": "FAQPage", "mainEntity": [{"@type": "Question", "name": "What is the lightest photo organizer?", "acceptedAnswer": {"@type": "Answer", "text": "Very small ones include Photoloft (about 12 MB download, about 110 MB memory). Check each app's size and idle memory yourself."}}, {"@type": "Question", "name": "Is there a lightweight photo organizer for Linux?", "acceptedAnswer": {"@type": "Answer", "text": "Yes: Photoloft has native Linux builds, and Shotwell is a GNOME option."}}, {"@type": "Question", "name": "Does Photoloft run on old laptops?", "acceptedAnswer": {"@type": "Answer", "text": "It is built to be light, but we recommend trying it on your own machine and reporting results."}}]}</script>
+<link rel="stylesheet" href="../pages.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="nav"><div class="wrap">
+<a class="brand" href="../index.html" aria-label="Photoloft home"><img src="../icon.svg" alt="" width="26" height="26">Photoloft</a>
+<a class="l dm" href="../index.html#demo">Live demo</a><a class="l" href="../compare.html">Compare</a><a class="l" href="../blog/index.html" aria-current="page">Blog</a>
+<a class="l cta" href="../index.html#download">Download</a>
+</div></header>
+<main id="main" class="wrap">
+<p class="crumb"><a href="../index.html">Photoloft</a> › <a href="index.html">Blog</a> › A lightweight photo organizer for old laptops and Linux</p>
+<h1>A lightweight photo organizer for old laptops and Linux</h1>
+<p class="lead">Some photo apps want a gaming PC just to show a grid of thumbnails. If your laptop is a few years old, you can do better.</p>
+<p class="meta">Published 2026-12-23 · by the Photoloft project</p>
+<p>Photo software has put on weight. Many apps are built on web technology, bundle a browser, and sit on a gigabyte of memory before they show a single picture. On an old laptop with 4 GB of RAM, that is painful.</p>
+<h2>What makes an organizer heavy?</h2>
+<ul><li><b>A bundled web browser.</b> Electron-style apps ship a whole browser engine.</li><li><b>Big catalogs and databases</b> that index everything on first run.</li><li><b>Always-on background work</b> such as face scanning.</li><li><b>Large optional libraries</b> installed by default.</li></ul>
+<h2>What to check before you install</h2>
+<ol><li><b>Download size.</b> Under 50 MB is a good sign.</li><li><b>Time to open.</b> A good app is usable in about a second.</li><li><b>Idle memory.</b> Open the task manager and look.</li><li><b>Idle CPU.</b> An app doing nothing should use nothing.</li></ol>
+<h2>The Linux angle</h2>
+<p>Linux users have good options. Shotwell is open source (GPL) and fits GNOME well. digiKam is the most powerful, but it is large. Photoloft is a native Rust binary with Linux builds; it needs the usual X11 or Wayland libraries and nothing else.</p>
+<h2>How Photoloft stays light</h2>
+<p>Photoloft is a native Rust app drawn with egui. There is no Electron and no web view. These are our own figures for v0.1:</p>
+<ul><li>About a <b>12 MB</b> download.</li><li>Opens in under <b>1 second</b>.</li><li>About <b>110 MB</b> of memory.</li></ul>
+<p>The roadmap sets a weight budget: the base app stays under about 15 MB, idle CPU is 0%, and every heavy feature (faces, maps, RAW engine, AI models) is an optional add-on you download only if you turn it on, with its size shown. A release that breaks the budget does not ship. Your mileage will vary with your hardware, so try it.</p>
+<figure><img src="../screenshot-library.jpg" alt="Photoloft library view: every photo in one fast grid, grouped by folder" width="1200" height="750" loading="lazy"><figcaption>Photoloft v0.1: one grid, grouped by folder.</figcaption></figure>
+<h2>Tips for old machines</h2>
+<ul><li>Keep photos on the internal disk or a fast USB drive; slow network shares make any app crawl.</li><li>Let thumbnails build once. Photoloft caches them, and makes the newest on screen first.</li><li>Close other heavy apps, especially browsers with many tabs.</li><li>Do not index your whole disk. Add only your photo folders.</li></ul>
+<h2>Honest limits</h2>
+<p>Light also means less. Photoloft has no faces, RAW, HEIC, albums or tags yet. It opens JPEG, PNG, WebP, GIF, BMP and TIFF. If you need RAW today, digiKam is better, if your machine can take it. For everyday family photos on a modest laptop, a small app is a joy.</p>
+<p>See the <a href="../vs-digikam.html">comparison with digiKam</a> or the <a href="../compare.html">full table</a>.</p>
+<h2>Real-world examples of "heavy"</h2>
+<p>There is no villain here. Powerful software needs resources, and a tool built for professionals with faces, maps and RAW engines will naturally be larger. The point is to match the tool to the machine and the job.</p>
+<p>A simple test is to open your task manager, start the app and look at its memory with the library loaded, then leave it idle for a minute. If the fan spins up while you are doing nothing, the app is doing background work you did not ask for. Photoloft's rule is that idle means zero CPU: no background work, no timers that wake it.</p>
+<h2>Linux tips</h2>
+<ul><li>Photoloft keeps its index in <code>~/.local/share/photoloft</code> and thumbnails in your cache folder. Set <code>PHOTOLOFT_HOME</code> to keep both in one place, such as a fast second disk.</li><li>Build from source with <code>cargo build --release</code> if you prefer; the binary is <code>target/release/photoloft</code>.</li></ul><h2>Small does not mean basic about the important things</h2><p>A light app can still respect your files. Photoloft never moves or copies your photos, never writes into the originals, and keeps edits as recipes you can undo. It also reads old Picasa data, so you do not start from zero. And because it is open source under the MIT licence, you can read the code, build it yourself and see exactly what it does. That matters more on an old laptop than it sounds: you can trust that it is not quietly doing something else with your limited memory.</p><p>If you try it on an older machine, tell us how it went on GitHub. Real reports from real hardware help us keep the weight budget honest.</p><p class="small">Photoloft is an independent project and is not affiliated with Google. Picasa is a trademark of Google LLC.</p><h2>Questions</h2>
+<div class="faq">
+<details><summary>What is the lightest photo organizer?</summary><p>Very small ones include Photoloft (about 12 MB download, about 110 MB memory). Check each app's size and idle memory yourself.</p></details>
+<details><summary>Is there a lightweight photo organizer for Linux?</summary><p>Yes: Photoloft has native Linux builds, and Shotwell is a GNOME option.</p></details>
+<details><summary>Does Photoloft run on old laptops?</summary><p>It is built to be light, but we recommend trying it on your own machine and reporting results.</p></details>
+</div>
+<h2>Keep reading</h2>
+<ul><li><a href="../vs-digikam.html">Photoloft vs digiKam</a></li><li><a href="best-picasa-alternative-2026.html">The best Picasa alternative in 2026</a></li></ul>
+<div class="cta-box"><h2>Try a photo organizer that opens in a second</h2>
+<p>Free, open source (MIT), about 12 MB. No account, nothing uploaded.</p>
+<div class="row"><a class="btn" href="../index.html#demo">Try the live demo</a><a class="btn alt" href="https://github.com/saikatnjm/photoloft/releases/latest">Download Photoloft</a></div></div>
+</main>
+<footer><div class="wrap">
+<p><a href="https://github.com/saikatnjm/photoloft">★ Star on GitHub</a> · <a href="https://buymeacoffee.com/njmsaikat">Buy me a coffee ☕</a> · <a href="https://github.com/saikatnjm/photoloft/blob/main/LICENSE">MIT license</a></p>
+<p class="fine"><a href="../compare.html">Compare</a> · <a href="../blog/index.html">Blog</a></p>
+<p class="fine">Photoloft is an independent open-source project, not affiliated with or endorsed by Google. Picasa is a trademark of Google LLC.</p>
+</div></footer>
+<script src="../signature.js" defer></script>
+</body>
+</html>

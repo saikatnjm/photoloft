@@ -3,7 +3,7 @@
 use crate::library::{self, pretty_date, Library, Photo, ScanMsg};
 use crate::thumbs::{Job, Thumbs};
 use crate::viewer::{self, Action, Viewer};
-use crate::{paths, theme};
+use crate::{info, paths, theme};
 use eframe::egui::{
     self, pos2, vec2, Align, Align2, Button, Color32, ColorImage, FontId, Frame, Key, Layout, Margin, Rect, RichText,
     Sense, Stroke, StrokeKind, TextEdit, TextureHandle, TextureOptions,
@@ -19,6 +19,54 @@ const KEEP_TEXTURES: usize = 600;
 const HEADER: f32 = 52.0;
 const GAP: f32 = 8.0;
 const PAD: f32 = 18.0;
+
+/// How the library is ordered (saved between runs).
+#[derive(Clone, Copy, PartialEq)]
+enum SortBy {
+    Taken,
+    Name,
+    Size,
+    Created,
+    Modified,
+}
+
+impl SortBy {
+    fn key(self) -> &'static str {
+        match self {
+            SortBy::Taken => "taken",
+            SortBy::Name => "name",
+            SortBy::Size => "size",
+            SortBy::Created => "created",
+            SortBy::Modified => "modified",
+        }
+    }
+    fn from_key(k: &str) -> Self {
+        match k {
+            "name" => SortBy::Name,
+            "size" => SortBy::Size,
+            "created" => SortBy::Created,
+            "modified" => SortBy::Modified,
+            _ => SortBy::Taken,
+        }
+    }
+    fn label(self) -> &'static str {
+        match self {
+            SortBy::Taken => "Date taken",
+            SortBy::Name => "Name",
+            SortBy::Size => "File size",
+            SortBy::Created => "Date created",
+            SortBy::Modified => "Date modified",
+        }
+    }
+    /// Words for the two directions: (descending, ascending).
+    fn directions(self) -> (&'static str, &'static str) {
+        match self {
+            SortBy::Taken | SortBy::Created | SortBy::Modified => ("Newest first", "Oldest first"),
+            SortBy::Name => ("Z to A", "A to Z"),
+            SortBy::Size => ("Largest first", "Smallest first"),
+        }
+    }
+}
 
 struct Group {
     folder: String,
@@ -37,6 +85,11 @@ pub struct App {
     /// Photo ids in grid order (for previous / next in the viewer).
     order: Vec<i64>,
     groups_dirty: bool,
+    /// The sidebar's folder list: (folder, name, photo count), whatever the grouping.
+    side_folders: Vec<(String, String, usize)>,
+    sort_by: SortBy,
+    sort_desc: bool,
+    by_folder: bool,
 
     thumbs: Thumbs,
     textures: HashMap<i64, (TextureHandle, u64)>,
@@ -53,8 +106,25 @@ pub struct App {
     search: String,
     starred_only: bool,
     cell: f32,
+    /// The focused photo (Enter opens it, the Info panel shows it) and the anchor for Shift-click.
     selected: Option<i64>,
+    /// Every selected photo (the focused one included).
+    picked: HashSet<i64>,
+    /// Drag-select: where the drag started (in grid space) and what was selected before it.
+    band: Option<(egui::Vec2, HashSet<i64>)>,
+    show_info: bool,
+    /// The pointer is over a photo in the grid: it keeps the arrow, like a file manager.
+    over_photo: bool,
+    infos: HashMap<i64, info::Info>,
     scroll_to: Option<usize>,
+    /// Gliding to a folder: (folder, start offset, when it started).
+    glide: Option<(usize, f32, Instant)>,
+    /// Just arrived at a folder: its title settles and its photos rise in.
+    arrive: Option<(usize, Instant)>,
+    grid_offset: f32,
+    /// The folder in view, marked in the sidebar.
+    current_group: Option<usize>,
+    sidebar_group: Option<usize>,
     viewer: Option<Viewer>,
     show_folders: bool,
     show_about: bool,
@@ -74,6 +144,9 @@ impl App {
         let lib = Library::open(&db_path)
             .or_else(|_| Library::open(Path::new(":memory:")))
             .expect("Photoloft could not open its library");
+        let sort_by = SortBy::from_key(&lib.setting("sort_by").unwrap_or_default());
+        let sort_desc = lib.setting("sort_desc").is_none_or(|v| v == "1");
+        let by_folder = lib.setting("by_folder").is_none_or(|v| v == "1");
         let ctx = cc.egui_ctx.clone();
         let thumbs = Thumbs::new(paths::cache_dir().join("thumbs"), Arc::new(move || ctx.request_repaint()));
         let (export_tx, export_rx) = channel();
@@ -85,6 +158,10 @@ impl App {
             groups: Vec::new(),
             order: Vec::new(),
             groups_dirty: true,
+            side_folders: Vec::new(),
+            sort_by,
+            sort_desc,
+            by_folder,
             thumbs,
             textures: HashMap::new(),
             pending: HashMap::new(),
@@ -99,7 +176,17 @@ impl App {
             starred_only: false,
             cell: 168.0,
             selected: None,
+            picked: HashSet::new(),
+            band: None,
+            show_info: false,
+            over_photo: false,
+            infos: HashMap::new(),
             scroll_to: None,
+            glide: None,
+            arrive: None,
+            grid_offset: 0.0,
+            current_group: None,
+            sidebar_group: None,
             viewer: None,
             show_folders: false,
             show_about: false,
@@ -149,7 +236,44 @@ impl App {
                 }),
             }
         }
-        groups.sort_by(|a, b| b.newest.cmp(&a.newest).then_with(|| a.name.cmp(&b.name)));
+        // Photos inside each folder, then the folders themselves, in the chosen order.
+        let photos = &self.photos;
+        let (by, desc) = (self.sort_by, self.sort_desc);
+        let cmp = |a: &Photo, b: &Photo| {
+            let o = match by {
+                SortBy::Taken => a.taken.cmp(&b.taken),
+                SortBy::Name => natural(&a.name, &b.name),
+                SortBy::Size => a.size.cmp(&b.size),
+                SortBy::Created => a.ctime.cmp(&b.ctime),
+                SortBy::Modified => a.mtime.cmp(&b.mtime),
+            }
+            .then_with(|| natural(&a.name, &b.name));
+            if desc { o.reverse() } else { o }
+        };
+        let rank = |g: &Group| -> (String, i64) {
+            match by {
+                SortBy::Taken => (g.newest.clone(), 0),
+                SortBy::Name => (g.name.to_lowercase(), 0),
+                SortBy::Size => (String::new(), g.items.iter().map(|&i| photos[i].size).sum()),
+                SortBy::Created => (String::new(), g.items.iter().map(|&i| photos[i].ctime).max().unwrap_or(0)),
+                SortBy::Modified => (String::new(), g.items.iter().map(|&i| photos[i].mtime).max().unwrap_or(0)),
+            }
+        };
+        groups.sort_by(|a, b| {
+            let o = rank(a).cmp(&rank(b)).then_with(|| natural(&a.name, &b.name));
+            if desc { o.reverse() } else { o }
+        });
+        // The sidebar lists folders in the same order, whatever the grouping.
+        self.side_folders = groups.iter().map(|g| (g.folder.clone(), g.name.clone(), g.items.len())).collect();
+        if !self.by_folder && !groups.is_empty() {
+            let items: Vec<usize> = groups.drain(..).flat_map(|g| g.items).collect();
+            let newest = items.iter().map(|&i| &photos[i].taken).max().cloned().unwrap_or_default();
+            let name = if self.starred_only { "Starred" } else if q.is_empty() { "All photos" } else { "Search results" };
+            groups.push(Group { folder: String::new(), name: name.into(), newest, items });
+        }
+        for g in &mut groups {
+            g.items.sort_by(|&a, &b| cmp(&photos[a], &photos[b]));
+        }
         self.order = groups.iter().flat_map(|g| g.items.iter().map(|&i| self.photos[i].id)).collect();
         self.groups = groups;
     }
@@ -269,10 +393,70 @@ impl App {
         }
     }
 
+    /// The photos an action works on: the selection, in library order.
+    fn targets(&self) -> Vec<i64> {
+        self.order.iter().copied().filter(|id| self.picked.contains(id)).collect()
+    }
+
+    /// Stars all of them, or unstars all if every one is starred already.
+    fn star_many(&mut self, ids: &[i64]) {
+        let on = ids.iter().any(|id| self.by_id.get(id).is_some_and(|&i| !self.photos[i].star));
+        for &id in ids {
+            if let Some(&i) = self.by_id.get(&id) {
+                if self.photos[i].star != on {
+                    self.toggle_star(id);
+                }
+            }
+        }
+    }
+
+    fn rotate_many(&mut self, ids: &[i64], quarter_turns: u8) {
+        for &id in ids {
+            if let Some(&i) = self.by_id.get(&id) {
+                let e = &mut self.photos[i].edits;
+                e.rot = (e.rot + quarter_turns) % 4;
+                if let Err(err) = self.lib.set_edits(id, e) {
+                    self.note = format!("Could not save the edit: {err}");
+                }
+                self.refresh_thumb(id);
+                self.infos.remove(&id);
+            }
+        }
+    }
+
+    fn export_many(&mut self, ctx: &egui::Context, ids: &[i64]) {
+        let jobs: Vec<(PathBuf, crate::edits::Edits)> =
+            ids.iter().filter_map(|id| self.by_id.get(id)).map(|&i| (self.photos[i].path.clone(), self.photos[i].edits.clone())).collect();
+        if jobs.is_empty() {
+            return;
+        }
+        self.note = format!("Exporting {} photo{}…", jobs.len(), if jobs.len() == 1 { "" } else { "s" });
+        let (tx, ctx) = (self.export_tx.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            for (path, edits) in jobs {
+                let _ = tx.send(viewer::export(&path, &edits));
+                ctx.request_repaint();
+            }
+        });
+    }
+
+    fn select_all(&mut self) {
+        self.picked = self.order.iter().copied().collect();
+        if self.selected.is_none() {
+            self.selected = self.order.first().copied();
+        }
+    }
+
+    fn clear_selection(&mut self) {
+        self.picked.clear();
+        self.selected = None;
+    }
+
     fn open_viewer(&mut self, ctx: &egui::Context, id: i64) {
         if let Some(&i) = self.by_id.get(&id) {
             self.viewer = Some(Viewer::open(id, self.photos[i].path.clone(), ctx));
             self.selected = Some(id);
+            self.picked = HashSet::from([id]);
         }
     }
 
@@ -396,6 +580,26 @@ impl App {
                     if search.changed() {
                         self.groups_dirty = true;
                     }
+                    let before = (self.sort_by, self.sort_desc, self.by_folder);
+                    ui.menu_button(format!("Sort: {}", self.sort_by.label()), |ui| {
+                        ui.set_min_width(180.0);
+                        ui.label(theme::muted("SORT BY"));
+                        for by in [SortBy::Taken, SortBy::Created, SortBy::Modified, SortBy::Name, SortBy::Size] {
+                            ui.radio_value(&mut self.sort_by, by, by.label());
+                        }
+                        ui.separator();
+                        let (down, up) = self.sort_by.directions();
+                        ui.radio_value(&mut self.sort_desc, true, down);
+                        ui.radio_value(&mut self.sort_desc, false, up);
+                        ui.separator();
+                        ui.checkbox(&mut self.by_folder, "Group by folder");
+                    });
+                    if before != (self.sort_by, self.sort_desc, self.by_folder) {
+                        self.groups_dirty = true;
+                        self.lib.set_setting("sort_by", self.sort_by.key());
+                        self.lib.set_setting("sort_desc", if self.sort_desc { "1" } else { "0" });
+                        self.lib.set_setting("by_folder", if self.by_folder { "1" } else { "0" });
+                    }
                     if ui.add(Button::selectable(self.starred_only, "Starred")).clicked() {
                         self.starred_only = !self.starred_only;
                         self.groups_dirty = true;
@@ -405,6 +609,9 @@ impl App {
                             .on_hover_text("Thumbnail size");
                         ui.label(theme::muted("Size"));
                         ui.add_space(10.0);
+                        if ui.add(Button::selectable(self.show_info, "Info")).on_hover_text("Photo details (I)").clicked() {
+                            self.show_info = !self.show_info;
+                        }
                         if ui.button("About").clicked() {
                             self.show_about = true;
                         }
@@ -429,15 +636,40 @@ impl App {
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     let shown: usize = self.groups.iter().map(|g| g.items.len()).sum();
-                    ui.label(theme::muted(format!("{shown} photos · {} folders", self.groups.len())));
+                    ui.label(theme::muted(format!("{shown} photos · {} folders", self.side_folders.len())));
                     if !self.note.is_empty() {
                         ui.label(theme::muted("·"));
                         ui.label(theme::muted(&self.note));
                     }
+                    let ctx = ui.ctx().clone();
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if let Some(p) = self.selected.and_then(|id| self.by_id.get(&id)).map(|&i| &self.photos[i]) {
-                            ui.label(theme::muted(pretty_date(&p.taken)));
-                            ui.label(RichText::new(&p.name).size(12.5));
+                        let n = self.picked.len();
+                        if n > 1 {
+                            let ids = self.targets();
+                            if ui.small_button("Clear").clicked() {
+                                self.clear_selection();
+                            }
+                            if ui.small_button("Export").clicked() {
+                                self.export_many(&ctx, &ids);
+                            }
+                            if ui.small_button("Rotate right").clicked() {
+                                self.rotate_many(&ids, 1);
+                            }
+                            if ui.small_button("Rotate left").clicked() {
+                                self.rotate_many(&ids, 3);
+                            }
+                            if ui.small_button("Star").clicked() {
+                                self.star_many(&ids);
+                            }
+                            ui.label(RichText::new(format!("{n} selected")).size(12.5).color(theme::ACCENT));
+                        } else {
+                            if ui.small_button("Select all").on_hover_text("Ctrl+A").clicked() {
+                                self.select_all();
+                            }
+                            if let Some(p) = self.selected.and_then(|id| self.by_id.get(&id)).map(|&i| &self.photos[i]) {
+                                ui.label(theme::muted(pretty_date(&p.taken)));
+                                ui.label(RichText::new(&p.name).size(12.5));
+                            }
                         }
                     });
                 });
@@ -463,15 +695,148 @@ impl App {
                 ui.add_space(12.0);
                 ui.label(theme::muted("FOLDERS"));
                 egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                    for (gi, g) in self.groups.iter().enumerate() {
-                        let text = format!("{}   {}", g.name, g.items.len());
+                    // A soft pill behind the folder in view; it glides when that changes.
+                    let pill = ui.painter().add(egui::Shape::Noop);
+                    let top = ui.max_rect().top();
+                    let changed = self.sidebar_group != self.current_group;
+                    let mut target = None;
+                    let mut jump = None;
+                    for (folder, fname, fcount) in &self.side_folders {
+                        let gi = self.groups.iter().position(|g| &g.folder == folder);
+                        let here = gi.is_some() && self.current_group == gi;
+                        let name = RichText::new(fname).color(if here { Color32::WHITE } else { theme::TEXT });
+                        let count = RichText::new(format!("   {fcount}")).color(if here { theme::ACCENT } else { theme::MUTED });
+                        let mut job = egui::text::LayoutJob::default();
+                        name.append_to(&mut job, ui.style(), egui::FontSelection::Default, Align::Center);
+                        count.append_to(&mut job, ui.style(), egui::FontSelection::Default, Align::Center);
                         let resp = ui
-                            .add(Button::selectable(false, text).truncate())
-                            .on_hover_text(format!("{}\n{}", g.folder, pretty_date(&g.newest)));
+                            .add(Button::selectable(false, job).truncate())
+                            .on_hover_text(folder.as_str());
+                        if here {
+                            target = Some(resp.rect);
+                            if changed {
+                                resp.scroll_to_me(None);
+                            }
+                        }
                         if resp.clicked() {
-                            self.scroll_to = Some(gi);
+                            jump = Some(folder.clone());
                         }
                     }
+                    if let Some(folder) = jump {
+                        // In one flat list, a folder click goes back to folders and glides there.
+                        if !self.by_folder {
+                            self.by_folder = true;
+                            self.lib.set_setting("by_folder", "1");
+                            self.rebuild_groups();
+                        }
+                        self.scroll_to = self.groups.iter().position(|g| g.folder == folder);
+                    }
+                    self.sidebar_group = self.current_group;
+                    if let Some(r) = target {
+                        let ctx = ui.ctx();
+                        let y = ctx.animate_value_with_time(ui.scope_id().with("folder-pill-y"), r.top() - top, 0.32);
+                        let h = ctx.animate_value_with_time(ui.scope_id().with("folder-pill-h"), r.height(), 0.32);
+                        let rect = Rect::from_min_size(pos2(r.left(), top + y), vec2(r.width(), h));
+                        ui.painter().set(
+                            pill,
+                            egui::Shape::rect_filled(rect, 6.0, theme::ACCENT.gamma_multiply(0.16)),
+                        );
+                    }
+                });
+            });
+    }
+
+    fn info_panel(&mut self, ui: &mut egui::Ui) {
+        if !self.show_info {
+            return;
+        }
+        egui::Panel::right("info")
+            .default_size(260.0)
+            .min_size(220.0)
+            .frame(Frame::new().fill(theme::PANEL).inner_margin(Margin::symmetric(16, 14)))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Info").size(16.0).color(theme::ACCENT));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui.small_button("Close").clicked() {
+                            self.show_info = false;
+                        }
+                    });
+                });
+                ui.add_space(8.0);
+                let n = self.picked.len();
+                if n > 1 {
+                    ui.label(format!("{n} photos selected"));
+                    ui.add_space(4.0);
+                    ui.label(theme::muted("Click one photo to see its details."));
+                    return;
+                }
+                let Some(i) = self.selected.and_then(|id| self.by_id.get(&id)).copied() else {
+                    ui.label(theme::muted("Select a photo to see its size, camera and more."));
+                    return;
+                };
+                let p = &self.photos[i];
+                let inf = self.infos.entry(p.id).or_insert_with(|| info::read(&p.path)).clone();
+                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                    ui.add(egui::Label::new(RichText::new(&p.name).size(14.5).strong()).wrap());
+                    ui.add_space(10.0);
+                    let row = |ui: &mut egui::Ui, k: &str, v: String| {
+                        ui.label(theme::muted(k.to_uppercase()).size(10.5));
+                        ui.add(egui::Label::new(v).wrap());
+                        ui.add_space(6.0);
+                    };
+                    row(ui, "Taken", pretty_date(&p.taken));
+                    if inf.width > 0 {
+                        let mp = inf.width as f64 * inf.height as f64 / 1e6;
+                        row(ui, "Size", format!("{} × {} px  ·  {mp:.1} MP", inf.width, inf.height));
+                    }
+                    let kind = if inf.format.is_empty() { String::new() } else { format!("{}  ·  ", inf.format) };
+                    row(ui, "File", format!("{kind}{}", info::pretty_bytes(inf.bytes)));
+                    if let Some(c) = &inf.camera {
+                        row(ui, "Camera", c.clone());
+                    }
+                    if let Some(l) = &inf.lens {
+                        row(ui, "Lens", l.clone());
+                    }
+                    if let Some(e) = &inf.exposure {
+                        row(ui, "Exposure", e.clone());
+                    }
+                    if p.ctime > 0 {
+                        row(ui, "File created", pretty_date(&library::format_unix(p.ctime)));
+                    }
+                    row(ui, "File modified", pretty_date(&library::format_unix(p.mtime)));
+                    row(ui, "Folder", p.folder.clone());
+                    let mut changes = Vec::new();
+                    if p.edits.rot != 0 {
+                        changes.push("rotated");
+                    }
+                    if p.edits.crop.is_some() {
+                        changes.push("cropped");
+                    }
+                    if p.edits.auto {
+                        changes.push("I'm Feeling Lucky");
+                    }
+                    if p.edits.light > 0.0 {
+                        changes.push("fill light");
+                    }
+                    if p.edits.tone != crate::edits::Tone::Color {
+                        changes.push("effect");
+                    }
+                    if !changes.is_empty() {
+                        row(ui, "Edits", changes.join(", "));
+                    }
+                    if p.star {
+                        row(ui, "Star", "Starred".into());
+                    }
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        if ui.button("Show in folder").clicked() {
+                            open_link(&p.folder);
+                        }
+                        if ui.button("Copy path").clicked() {
+                            ui.ctx().copy_text(p.path.to_string_lossy().into_owned());
+                        }
+                    });
                 });
             });
     }
@@ -480,6 +845,15 @@ impl App {
         let ctx = ui.ctx().clone();
         let mut clicked = None;
         let mut opened = None;
+        let mut menu: Option<Menu> = None;
+        let mut right_clicked = None;
+        let mut over_photo = false;
+        let mods = ctx.input(|i| i.modifiers);
+        // Ctrl + mouse wheel (or a pinch) resizes the thumbnails, like the Size slider.
+        let pinch = ctx.input(|i| i.zoom_delta());
+        if (pinch - 1.0).abs() > 1e-4 && ctx.memory(|m| m.focused().is_none()) {
+            self.cell = (self.cell * pinch).clamp(110.0, 300.0);
+        }
         egui::CentralPanel::default().frame(Frame::new().fill(theme::BG)).show(ui, |ui| {
             if self.groups.is_empty() {
                 let text = if self.scan_rx.is_some() {
@@ -503,18 +877,55 @@ impl App {
             }
             let total = y;
 
+            let now = Instant::now();
             let mut area = egui::ScrollArea::vertical().auto_shrink([false, false]);
             if let Some(gi) = self.scroll_to.take() {
-                if let Some(&top) = tops.get(gi) {
-                    area = area.vertical_scroll_offset(top);
+                if gi < tops.len() {
+                    self.glide = Some((gi, self.grid_offset, now));
+                    self.current_group = Some(gi);
+                    self.arrive = None;
                 }
             }
-            let now = Instant::now();
-            area.show_viewport(ui, |ui, view| {
+            // A wheel or trackpad scroll takes over from a glide.
+            if ctx.input(|i| i.raw.events.iter().any(|e| matches!(e, egui::Event::MouseWheel { .. }))) {
+                self.glide = None;
+            }
+            if let Some((gi, from, t0)) = self.glide {
+                let to = tops[gi].min((total - ui.available_height()).max(0.0));
+                let secs = (0.42 + (to - from).abs() * 0.00012).min(0.76);
+                let t = (now.duration_since(t0).as_secs_f32() / secs).min(1.0);
+                area = area.vertical_scroll_offset(from + (to - from) * ease_in_out(t));
+                if t >= 1.0 {
+                    self.glide = None;
+                    self.arrive = Some((gi, now));
+                }
+                ctx.request_repaint();
+            }
+            let arriving = self.arrive.map(|(g, t)| (g, now.duration_since(t).as_secs_f32()));
+            if let Some((_, t)) = arriving {
+                if t > 1.1 {
+                    self.arrive = None;
+                } else {
+                    ctx.request_repaint();
+                }
+            }
+            let out = area.show_viewport(ui, |ui, view| {
                 ui.set_min_height(total);
                 ui.set_min_width(ui.available_width());
                 let origin = ui.max_rect().min;
                 let painter = ui.painter().clone();
+                // The empty space behind the photos: click clears the selection, drag draws a box.
+                let back = ui.interact(Rect::from_min_size(origin, vec2(ui.available_width(), total)), ui.scope_id().with("back"), Sense::click_and_drag());
+                if back.clicked() && !mods.command && !mods.shift {
+                    clicked = Some(None);
+                }
+                if back.drag_started() {
+                    if let Some(at) = back.interact_pointer_pos() {
+                        let keep = if mods.command || mods.shift { self.picked.clone() } else { HashSet::new() };
+                        self.band = Some((at - origin, keep));
+                    }
+                }
+                let n_picked = self.picked.len();
                 for (gi, g) in self.groups.iter().enumerate() {
                     let top = tops[gi];
                     let bottom = top + HEADER + g.items.len().div_ceil(cols) as f32 * (cell + GAP);
@@ -522,7 +933,16 @@ impl App {
                         continue;
                     }
                     let head = origin + vec2(PAD, top);
-                    painter.text(head + vec2(0.0, 16.0), Align2::LEFT_CENTER, &g.name, FontId::proportional(17.0), theme::TEXT);
+                    // Arriving here: the title settles from coral, the photos rise in one after another.
+                    let arrive_t = arriving.filter(|(ag, _)| *ag == gi).map(|(_, t)| t);
+                    let (title_color, title_lift) = match arrive_t {
+                        Some(t) => {
+                            let a = ease_out((t / 0.6).min(1.0));
+                            (theme::ACCENT.lerp_to_gamma(theme::TEXT, a), (1.0 - a) * 8.0)
+                        }
+                        None => (theme::TEXT, 0.0),
+                    };
+                    painter.text(head + vec2(0.0, 16.0 + title_lift), Align2::LEFT_CENTER, &g.name, FontId::proportional(17.0), title_color);
                     let sub = format!("{}  ·  {} photos", pretty_date(&g.newest), g.items.len());
                     painter.text(head + vec2(0.0, 36.0), Align2::LEFT_CENTER, sub, FontId::proportional(11.5), theme::MUTED);
 
@@ -537,15 +957,18 @@ impl App {
                         let resp = ui.interact(rect, ui.scope_id().with(("thumb", p.id)), Sense::click());
                         if resp.hovered() {
                             painter.rect_filled(rect, 8.0, theme::HOVER);
+                            over_photo = true;
                         }
                         let mut img_rect = rect.shrink(6.0);
+                        let rise = arrive_t.map(|t| ease_out(((t - k.min(14) as f32 * 0.026) / 0.45).clamp(0.0, 1.0))).unwrap_or(1.0);
                         if let Some((tex, used)) = self.textures.get_mut(&p.id) {
                             *used = self.frame;
                             let size = tex.resolution_vec2();
                             let scale = (img_rect.width() / size.x).min(img_rect.height() / size.y);
                             img_rect = Rect::from_center_size(img_rect.center(), size * scale);
                             let full = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
-                            painter.image(tex.id(), img_rect, full, Color32::WHITE);
+                            let shown = img_rect.translate(vec2(0.0, (1.0 - rise) * 14.0)).shrink(img_rect.width() * (1.0 - rise) * 0.017);
+                            painter.image(tex.id(), shown, full, Color32::WHITE.gamma_multiply(rise));
                         } else if self.failed.contains(&p.id) {
                             painter.rect_filled(img_rect, 6.0, theme::CARD);
                             painter.text(img_rect.center(), Align2::CENTER_CENTER, "can't open", FontId::proportional(11.0), theme::MUTED);
@@ -557,8 +980,11 @@ impl App {
                                 self.thumbs.request(Job { id: p.id, path: p.path.clone(), mtime: p.mtime, edits: p.edits.clone() });
                             }
                         }
-                        if self.selected == Some(p.id) {
-                            painter.rect_stroke(img_rect.expand(3.0), 5.0, Stroke::new(2.5, theme::ACCENT), StrokeKind::Outside);
+                        let picked = self.picked.contains(&p.id);
+                        if picked {
+                            painter.rect_filled(rect, 8.0, theme::ACCENT.gamma_multiply(0.16));
+                            let width = if self.selected == Some(p.id) { 2.5 } else { 1.5 };
+                            painter.rect_stroke(img_rect.expand(3.0), 5.0, Stroke::new(width, theme::ACCENT), StrokeKind::Outside);
                         }
                         if p.star {
                             let c = img_rect.right_bottom() - vec2(13.0, 13.0);
@@ -566,35 +992,183 @@ impl App {
                             theme::paint_star(&painter, c, 6.5, theme::ACCENT);
                         }
                         if resp.clicked() {
-                            clicked = Some(p.id);
+                            clicked = Some(Some(p.id));
                         }
+                        if resp.secondary_clicked() {
+                            right_clicked = Some(p.id);
+                        }
+                        let (id, star) = (p.id, p.star);
+                        let many = picked && n_picked > 1;
+                        resp.context_menu(|ui| {
+                            ui.set_min_width(190.0);
+                            let what = if many { format!(" {n_picked} photos") } else { String::new() };
+                            if !many && ui.button("Open").clicked() {
+                                menu = Some(Menu::Open(id));
+                            }
+                            let star_text = if many { format!("Star{what}") } else if star { "Remove star".into() } else { "Star".into() };
+                            if ui.button(star_text).clicked() {
+                                menu = Some(Menu::Star);
+                            }
+                            ui.separator();
+                            if ui.button(format!("Rotate left{what}")).clicked() {
+                                menu = Some(Menu::Rotate(3));
+                            }
+                            if ui.button(format!("Rotate right{what}")).clicked() {
+                                menu = Some(Menu::Rotate(1));
+                            }
+                            if ui.button(format!("Export a copy{}", if many { format!(" of{what}") } else { String::new() })).clicked() {
+                                menu = Some(Menu::Export);
+                            }
+                            ui.separator();
+                            if !many {
+                                if ui.button("Show in folder").clicked() {
+                                    menu = Some(Menu::ShowFolder(id));
+                                }
+                                if ui.button("Copy path").clicked() {
+                                    menu = Some(Menu::CopyPath(id));
+                                }
+                            }
+                            if ui.button("Properties").clicked() {
+                                menu = Some(Menu::Info);
+                            }
+                            if ui.button("Select all").clicked() {
+                                menu = Some(Menu::SelectAll);
+                            }
+                            if menu.is_some() {
+                                ui.close();
+                            }
+                        });
                         if resp.double_clicked() {
                             opened = Some(p.id);
                         }
-                        resp.on_hover_text_at_pointer(format!("{}\n{}", p.name, pretty_date(&p.taken)));
+                    }
+                }
+
+                // Drag-select: everything the box touches (plus what was selected before, with Ctrl/Shift).
+                if let Some((start, keep)) = &self.band {
+                    if let Some(now) = ui.ctx().pointer_latest_pos().filter(|_| back.dragged()) {
+                        let boxed = Rect::from_two_pos(start.to_pos2(), (now - origin).to_pos2());
+                        let mut picked = keep.clone();
+                        for (gi, g) in self.groups.iter().enumerate() {
+                            for (k, &pi) in g.items.iter().enumerate() {
+                                let y0 = tops[gi] + HEADER + (k / cols) as f32 * (cell + GAP);
+                                let x0 = PAD + (k % cols) as f32 * (cell + GAP);
+                                if boxed.intersects(Rect::from_min_size(pos2(x0, y0), vec2(cell, cell))) {
+                                    picked.insert(self.photos[pi].id);
+                                }
+                            }
+                        }
+                        self.picked = picked;
+                        let shown = boxed.translate(origin.to_vec2());
+                        painter.rect(shown, 3.0, theme::ACCENT.gamma_multiply(0.12), Stroke::new(1.0, theme::ACCENT), StrokeKind::Inside);
+                        // Keep scrolling while the pointer sits at the top or bottom edge.
+                        let edge = if now.y < view.min.y + origin.y + 24.0 { -12.0 } else if now.y > view.max.y + origin.y - 24.0 { 12.0 } else { 0.0 };
+                        if edge != 0.0 {
+                            ui.scroll_with_delta(vec2(0.0, -edge));
+                        }
+                    } else {
+                        self.band = None;
+                        if let Some(first) = self.targets().first() {
+                            self.selected = Some(*first);
+                        }
                     }
                 }
             });
+            // Which folder is in view (the last one whose title has scrolled past the top).
+            self.grid_offset = out.state.clamped_offset().y;
+            if self.glide.is_none() {
+                let at = self.grid_offset + 24.0;
+                let bottom = self.grid_offset >= out.content_size.y - out.inner_rect.height() - 2.0;
+                self.current_group = if bottom { Some(tops.len() - 1) } else { tops.iter().rposition(|&t| t <= at).or(Some(0)) };
+            }
         });
 
-        if let Some(id) = clicked {
+        if let Some(id) = right_clicked {
+            // Right-clicking outside the selection selects just that photo, like a file manager.
+            if !self.picked.contains(&id) {
+                self.picked = HashSet::from([id]);
+            }
             self.selected = Some(id);
+        }
+        match clicked {
+            Some(None) => self.clear_selection(),
+            Some(Some(id)) if mods.shift => {
+                // A range in library order from the focused photo to this one.
+                let a = self.selected.and_then(|s| self.order.iter().position(|&i| i == s));
+                let b = self.order.iter().position(|&i| i == id);
+                if let (Some(a), Some(b)) = (a, b) {
+                    if !mods.command {
+                        self.picked.clear();
+                    }
+                    self.picked.extend(&self.order[a.min(b)..=a.max(b)]);
+                } else {
+                    self.picked = HashSet::from([id]);
+                    self.selected = Some(id);
+                }
+            }
+            Some(Some(id)) if mods.command => {
+                if !self.picked.remove(&id) {
+                    self.picked.insert(id);
+                }
+                self.selected = Some(id);
+            }
+            Some(Some(id)) => {
+                self.picked = HashSet::from([id]);
+                self.selected = Some(id);
+            }
+            None => {}
+        }
+        match menu {
+            Some(Menu::Open(id)) => opened = Some(id),
+            Some(Menu::Star) => self.star_many(&self.targets()),
+            Some(Menu::Rotate(q)) => self.rotate_many(&self.targets(), q),
+            Some(Menu::Export) => self.export_many(&ctx, &self.targets()),
+            Some(Menu::ShowFolder(id)) => {
+                if let Some(&i) = self.by_id.get(&id) {
+                    open_link(&self.photos[i].folder);
+                }
+            }
+            Some(Menu::CopyPath(id)) => {
+                if let Some(&i) = self.by_id.get(&id) {
+                    ctx.copy_text(self.photos[i].path.to_string_lossy().into_owned());
+                    self.note = "Path copied".into();
+                }
+            }
+            Some(Menu::Info) => self.show_info = true,
+            Some(Menu::SelectAll) => self.select_all(),
+            None => {}
         }
         let typing = ctx.memory(|m| m.focused().is_some());
         if !typing {
-            let (enter, star) = ctx.input(|i| (i.key_pressed(Key::Enter), i.key_pressed(Key::S) && i.modifiers.is_none()));
+            let (enter, star, all, esc, info) = ctx.input(|i| {
+                (
+                    i.key_pressed(Key::Enter),
+                    i.key_pressed(Key::S) && i.modifiers.is_none(),
+                    i.key_pressed(Key::A) && i.modifiers.command,
+                    i.key_pressed(Key::Escape),
+                    i.key_pressed(Key::I) && i.modifiers.is_none(),
+                )
+            });
             if enter {
                 opened = opened.or(self.selected);
             }
             if star {
-                if let Some(id) = self.selected {
-                    self.toggle_star(id);
-                }
+                self.star_many(&self.targets());
+            }
+            if all {
+                self.select_all();
+            }
+            if esc {
+                self.clear_selection();
+            }
+            if info {
+                self.show_info = !self.show_info;
             }
         }
         if let Some(id) = opened {
             self.open_viewer(&ctx, id);
         }
+        self.over_photo = over_photo;
     }
 
     fn about_window(&mut self, ctx: &egui::Context) {
@@ -699,10 +1273,14 @@ impl eframe::App for App {
             self.top_bar(ui);
             self.status_bar(ui);
             self.folder_list(ui);
+            self.info_panel(ui);
             self.grid(ui);
         }
         self.folders_window(&ctx);
         self.about_window(&ctx);
+        if !(self.over_photo && self.viewer.is_none()) {
+            hand_over_clickable(&ctx);
+        }
         self.evict_textures();
         self.screenshot(&ctx);
     }
@@ -752,5 +1330,93 @@ fn open_link(url: &str) {
     let r = std::process::Command::new("xdg-open").arg(url).spawn();
     if let Err(e) = r {
         eprintln!("photoloft: could not open {url}: {e}");
+    }
+}
+
+/// What a right-click menu item asked for (applied after the grid is drawn).
+enum Menu {
+    Open(i64),
+    Star,
+    Rotate(u8),
+    Export,
+    ShowFolder(i64),
+    CopyPath(i64),
+    Info,
+    SelectAll,
+}
+
+fn ease_in_out(t: f32) -> f32 {
+    if t < 0.5 { 4.0 * t * t * t } else { 1.0 - (-2.0 * t + 2.0).powi(3) / 2.0 }
+}
+
+fn ease_out(t: f32) -> f32 {
+    1.0 - (1.0 - t).powi(3)
+}
+
+/// Compares names the way people expect: "IMG_2" before "IMG_10", case ignored.
+fn natural(a: &str, b: &str) -> std::cmp::Ordering {
+    let (mut x, mut y) = (a.chars().peekable(), b.chars().peekable());
+    loop {
+        match (x.peek().copied(), y.peek().copied()) {
+            (None, None) => return a.cmp(b),
+            (None, _) => return std::cmp::Ordering::Less,
+            (_, None) => return std::cmp::Ordering::Greater,
+            (Some(c), Some(d)) if c.is_ascii_digit() && d.is_ascii_digit() => {
+                let take = |it: &mut std::iter::Peekable<std::str::Chars>| {
+                    let mut n = String::new();
+                    while let Some(c) = it.peek().copied().filter(char::is_ascii_digit) {
+                        n.push(c);
+                        it.next();
+                    }
+                    n
+                };
+                let (m, n) = (take(&mut x), take(&mut y));
+                let (m, n) = (m.trim_start_matches('0'), n.trim_start_matches('0'));
+                let o = m.len().cmp(&n.len()).then_with(|| m.cmp(n));
+                if o.is_ne() {
+                    return o;
+                }
+            }
+            (Some(c), Some(d)) => {
+                let o = c.to_lowercase().cmp(d.to_lowercase());
+                if o.is_ne() {
+                    return o;
+                }
+                x.next();
+                y.next();
+            }
+        }
+    }
+}
+
+/// The pointer says what a click will do: a hand over buttons, links, menu items and folders.
+/// Text boxes (I-beam), sliders, the zoomed photo (grab) and crop (crosshair) set their own;
+/// the big grid background and photos keep the arrow.
+fn hand_over_clickable(ctx: &egui::Context) {
+    if ctx.output(|o| o.cursor_icon) != egui::CursorIcon::Default {
+        return;
+    }
+    let screen = ctx.content_rect();
+    let hovered: Vec<egui::Id> = ctx.interaction_snapshot(|s| s.hovered.iter().copied().collect());
+    let clickable = hovered.into_iter().any(|id| {
+        ctx.read_response(id).is_some_and(|r| {
+            r.enabled() && r.sense.senses_click() && r.rect.width() < screen.width() * 0.6 && r.rect.height() < screen.height() * 0.6
+        })
+    });
+    if clickable {
+        ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::natural;
+    use std::cmp::Ordering::*;
+
+    #[test]
+    fn natural_order() {
+        assert_eq!(natural("IMG_2.jpg", "IMG_10.jpg"), Less);
+        assert_eq!(natural("b.jpg", "A.jpg"), Greater);
+        assert_ne!(natural("photo007", "photo7"), Equal);
     }
 }

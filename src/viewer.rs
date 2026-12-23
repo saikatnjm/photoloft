@@ -42,9 +42,63 @@ pub struct Viewer {
     tex: Option<TextureHandle>,
     error: Option<String>,
     crop: Option<Crop>,
+    /// 1.0 fits the window; more is zoomed in (mouse wheel, pinch, double-click).
+    zoom: f32,
+    /// How far the zoomed photo is moved from the centre, in points.
+    pan: egui::Vec2,
 }
 
 impl Viewer {
+    /// Mouse wheel or pinch zooms around the pointer, dragging pans, double-click toggles fit / 100%.
+    fn zoom_and_pan(&mut self, ui: &mut egui::Ui, area: Rect, fitted: egui::Vec2, fit: f32) {
+        let ctx = ui.ctx().clone();
+        let resp = ui.interact(area, ui.scope_id().with("zoom"), Sense::click_and_drag());
+        let pointer = resp.hover_pos();
+        let zoom_at = |v: &mut Viewer, new: f32, at: Option<Pos2>| {
+            let new = new.clamp(1.0, 8.0);
+            if let Some(p) = at {
+                let rel = p - (area.center() + v.pan);
+                v.pan += rel - rel * (new / v.zoom);
+            }
+            v.zoom = new;
+        };
+        if resp.hovered() {
+            let (wheel, pinch) = ctx.input(|i| (i.smooth_scroll_delta.y, i.zoom_delta()));
+            let factor = pinch * (wheel * 0.003).exp();
+            if (factor - 1.0).abs() > 1e-4 {
+                zoom_at(self, self.zoom * factor, pointer);
+            }
+        }
+        if resp.double_clicked() {
+            if self.zoom > 1.01 {
+                self.zoom = 1.0;
+                self.pan = egui::Vec2::ZERO;
+            } else {
+                // 100% of the preview, or at least twice the fitted size.
+                zoom_at(self, (1.0 / fit).max(2.0), pointer);
+            }
+        }
+        if self.zoom <= 1.001 && resp.hovered() {
+            ctx.set_cursor_icon(CursorIcon::ZoomIn);
+        }
+        if self.zoom > 1.001 {
+            if resp.dragged() {
+                self.pan += resp.drag_delta();
+                ctx.set_cursor_icon(CursorIcon::Grabbing);
+            } else if resp.hovered() {
+                ctx.set_cursor_icon(CursorIcon::Grab);
+            }
+        }
+        // Keep the photo covering the window: no panning off into empty space.
+        let shown = fitted * self.zoom;
+        let lim = ((shown - area.size()) / 2.0).max(egui::Vec2::ZERO);
+        self.pan = self.pan.clamp(-lim, lim);
+        if self.zoom <= 1.001 {
+            self.zoom = 1.0;
+            self.pan = egui::Vec2::ZERO;
+        }
+    }
+
     pub fn open(id: i64, path: PathBuf, ctx: &egui::Context) -> Self {
         let (tx, rx) = channel();
         let ctx = ctx.clone();
@@ -60,7 +114,7 @@ impl Viewer {
             let _ = tx.send(result);
             ctx.request_repaint();
         });
-        Self { id, base: None, load_rx: Some(rx), render_rx: None, shown: None, tex: None, error: None, crop: None }
+        Self { id, base: None, load_rx: Some(rx), render_rx: None, shown: None, tex: None, error: None, crop: None, zoom: 1.0, pan: egui::Vec2::ZERO }
     }
 
     /// What should be on screen: while cropping, the whole picture (with the other edits).
@@ -302,15 +356,30 @@ impl Viewer {
                 return;
             }
             let ready = self.shown.as_ref() == Some(&self.wanted(&photo.edits));
-            let Some(tex) = self.tex.as_ref().or(thumb) else {
+            let Some(tex) = self.tex.clone().or_else(|| thumb.cloned()) else {
                 ui.put(Rect::from_center_size(area.center(), vec2(32.0, 32.0)), egui::Spinner::new());
                 return;
             };
             let size = tex.resolution_vec2();
-            let scale = (area.width() / size.x).min(area.height() / size.y);
-            let r = Rect::from_center_size(area.center(), size * scale);
+            let fit = (area.width() / size.x).min(area.height() / size.y);
+            if self.crop.is_some() {
+                // Cropping works on the whole photo.
+                self.zoom = 1.0;
+                self.pan = egui::Vec2::ZERO;
+            } else {
+                self.zoom_and_pan(ui, area, size * fit, fit);
+            }
+            let r = Rect::from_center_size(area.center() + self.pan, size * fit * self.zoom);
             let full = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
-            ui.painter().image(tex.id(), r, full, Color32::WHITE);
+            ui.painter().with_clip_rect(area.expand(18.0)).image(tex.id(), r, full, Color32::WHITE);
+            if self.zoom > 1.001 {
+                let text = format!("{:.1}×  ·  double-click to fit", self.zoom);
+                let at = area.right_bottom() - vec2(8.0, 8.0);
+                let g = ui.painter().layout_no_wrap(text, FontId::proportional(12.0), theme::TEXT);
+                let pill = Rect::from_min_size(at - g.size() - vec2(16.0, 8.0), g.size() + vec2(16.0, 8.0));
+                ui.painter().rect_filled(pill, 999.0, Color32::from_black_alpha(150));
+                ui.painter().galley(pill.min + vec2(8.0, 4.0), g, theme::TEXT);
+            }
             if !ready {
                 ui.put(Rect::from_min_size(area.right_top() - vec2(28.0, 0.0), vec2(20.0, 20.0)), egui::Spinner::new());
             }

@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>How to keep your Picasa stars and edits (.picasa.ini guide)</title>
+<meta name="description" content="Where Picasa stores stars, crops and fixes (.picasa.ini), how to check your folders, make a safe copy, and bring it all into Photoloft.">
+<meta name="robots" content="index, follow, max-image-preview:large">
+<meta name="theme-color" content="#15161a">
+<link rel="canonical" href="https://photoloft.pages.dev/blog/keep-picasa-stars-and-edits-picasa-ini.html">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Photoloft">
+<meta property="og:locale" content="en_US">
+<meta property="og:url" content="https://photoloft.pages.dev/blog/keep-picasa-stars-and-edits-picasa-ini.html">
+<meta property="og:title" content="How to keep your Picasa stars and edits (.picasa.ini guide)">
+<meta property="og:description" content="Where Picasa stores stars, crops and fixes (.picasa.ini), how to check your folders, make a safe copy, and bring it all into Photoloft.">
+<meta property="og:image" content="https://photoloft.pages.dev/og-image.png">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="How to keep your Picasa stars and edits (.picasa.ini guide)">
+<meta name="twitter:description" content="Where Picasa stores stars, crops and fixes (.picasa.ini), how to check your folders, make a safe copy, and bring it all into Photoloft.">
+<meta name="twitter:image" content="https://photoloft.pages.dev/og-image.png">
+<link rel="icon" type="image/svg+xml" href="../icon.svg">
+<link rel="icon" type="image/png" sizes="48x48" href="../favicon-48.png">
+<link rel="apple-touch-icon" href="../apple-touch-icon.png">
+<script type="application/ld+json">{"@context": "https://schema.org", "@type": "BlogPosting", "headline": "How to keep your Picasa stars and edits", "description": "Where Picasa stores stars, crops and fixes (.picasa.ini), how to check your folders, make a safe copy, and bring it all into Photoloft.", "datePublished": "2026-12-23", "dateModified": "2026-12-23", "url": "https://photoloft.pages.dev/blog/keep-picasa-stars-and-edits-picasa-ini.html", "mainEntityOfPage": "https://photoloft.pages.dev/blog/keep-picasa-stars-and-edits-picasa-ini.html", "image": "https://photoloft.pages.dev/og-image.png", "inLanguage": "en", "author": {"@type": "Organization", "name": "Photoloft"}, "publisher": {"@type": "Organization", "name": "Photoloft", "url": "https://photoloft.pages.dev/"}}</script>
+<script type="application/ld+json">{"@context": "https://schema.org", "@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Photoloft", "item": "https://photoloft.pages.dev/"}, {"@type": "ListItem", "position": 2, "name": "Blog", "item": "https://photoloft.pages.dev/blog/index.html"}, {"@type": "ListItem", "position": 3, "name": "How to keep your Picasa stars and edits", "item": "https://photoloft.pages.dev/blog/keep-picasa-stars-and-edits-picasa-ini.html"}]}</script>
+<script type="application/ld+json">{"@context": "https://schema.org", "@type": "FAQPage", "mainEntity": [{"@type": "Question", "name": "Where does Picasa store star ratings?", "acceptedAnswer": {"@type": "Answer", "text": "In a hidden .picasa.ini text file in each photo folder, not inside the image."}}, {"@type": "Question", "name": "Will Photoloft change my originals or my .picasa.ini files?", "acceptedAnswer": {"@type": "Answer", "text": "No. Originals are never written to and the ini files are only read."}}, {"@type": "Question", "name": "Why can't I see .picasa.ini?", "acceptedAnswer": {"@type": "Answer", "text": "It is a hidden file. Turn on Show hidden files in your file manager."}}]}</script>
+<link rel="stylesheet" href="../pages.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="nav"><div class="wrap">
+<a class="brand" href="../index.html" aria-label="Photoloft home"><img src="../icon.svg" alt="" width="26" height="26">Photoloft</a>
+<a class="l dm" href="../index.html#demo">Live demo</a><a class="l" href="../compare.html">Compare</a><a class="l" href="../blog/index.html" aria-current="page">Blog</a>
+<a class="l cta" href="../index.html#download">Download</a>
+</div></header>
+<main id="main" class="wrap">
+<p class="crumb"><a href="../index.html">Photoloft</a> › <a href="index.html">Blog</a> › How to keep your Picasa stars and edits</p>
+<h1>How to keep your Picasa stars and edits</h1>
+<p class="lead">Years of stars and fixes are probably still sitting in your folders. Here is where they are and how to bring them with you.</p>
+<p class="meta">Published 2026-12-23 · by the Photoloft project</p>
+<p>If you used Picasa for years, you may have starred thousands of photos, rotated and cropped others, and applied fixes. Then Picasa disappeared, and you may worry it all vanished. Good news: most of it is still on your disk.</p>
+<h2>Where Picasa keeps your work</h2>
+<p>Picasa did not write your stars or edits into the photos. It saved them in a small text file called <code>.picasa.ini</code> inside each photo folder. People who studied this note that star ratings live in that file and nothing is written to the image itself.</p>
+<p>That is why copying a photo alone to another app loses the stars: the information was in the folder's ini file, not in the picture.</p>
+<h2>Step 1: find the files</h2>
+<p>A leading dot makes the file hidden on Linux and macOS, and Windows may hide it too.</p>
+<ul><li><b>Windows:</b> in File Explorer, open View, then Show, and tick Hidden items.</li><li><b>macOS:</b> in Finder press <code>Cmd</code> + <code>Shift</code> + <code>.</code> to show hidden files.</li><li><b>Linux:</b> in your file manager press <code>Ctrl</code> + <code>H</code>, or run this in a terminal:</li></ul>
+<pre>find ~/Pictures -name ".picasa.ini" | head</pre>
+<p>Some older Picasa versions used a file called <code>Picasa.ini</code> without the dot. Check for both. Photoloft reads both names, so either one works.</p>
+<h2>Step 2: make a safe copy</h2>
+<p>Before trying any new software, copy your whole Pictures folder to an external drive. Include the hidden files. A plain folder copy does that, though some "copy photos only" import tools do not, so copy the folder itself.</p>
+<h2>What is in the file</h2>
+<p>It is plain text. Each photo has a section with entries such as a star, a rotation, a crop and the fixes you applied. You can open it in any text editor to see. Do not edit it by hand unless you like puzzles.</p>
+<h2>Step 3: bring it into Photoloft</h2>
+<ol><li>Download and open Photoloft.</li><li>Add your photo folders, or drop one onto the window.</li><li>Photoloft scans them without moving or copying anything.</li><li>The first time it sees a photo, it reads the folder's <code>.picasa.ini</code> and brings in the stars, rotations, crops and fixes.</li></ol>
+<p>Your original files are never written to, and your <code>.picasa.ini</code> files are left as they are. Edits you make afterwards are saved inside Photoloft's library. Use <b>Export a copy</b> to save an edited photo as a new file.</p>
+<figure><img src="../screenshot-viewer.jpg" alt="Photoloft viewer with the Info panel open" width="1200" height="750" loading="lazy"><figcaption>The viewer, with fixes that never touch the original.</figcaption></figure>
+<h2>What to expect</h2>
+<p>Photoloft's fixes are basic: rotate, crop, I'm Feeling Lucky (auto contrast and colour), fill light, black and white and sepia. Picasa had a few more effects, and some may not map across exactly. Check a handful of photos you know well. Stars should show up in the grid straight away; press <code>S</code> to star, and filter to starred photos to see them all.</p>
+<h2>What if you do not use Photoloft?</h2>
+<p>You still have options. A digiKam mailing-list thread from 2014 shared a script that moves Picasa stars into the photo's own metadata. That is useful, but it changes your files, so run it only on a copy. We did not find other apps that read the ini directly; if you know of one, tell us.</p>
+<h2>A word of caution</h2>
+<p>Photoloft is v0.1. It does not yet have albums, tags, faces or RAW support. If those matter, keep your ini files safe anyway; they are your history, and any future tool could read them.</p>
+<h2>Why a text file was a smart idea</h2>
+<p>Keeping edits in a side file meant Picasa never rewrote your photos. That is the same non-destructive idea Photoloft follows. It also explains why those stars did not travel to other programs: they were never inside the picture. Years later, that choice is the reason your work can still be recovered.</p>
+<h2>Troubleshooting</h2>
+<ul><li><b>No stars after import?</b> Check that the folder really has a <code>.picasa.ini</code> next to the photos, and that you added that folder, not a copy made without hidden files.</li><li><b>Photos moved or renamed?</b> The ini matches entries by file name, so a photo that was renamed will not match its old entry.</li><li><b>Different edits?</b> Photoloft shows what it can read. If an effect has no equivalent, the photo simply shows without it, and your original is untouched.</li></ul>
+<p>If something looks wrong, open an issue on <a href="https://github.com/saikatnjm/photoloft">GitHub</a> with a tiny sample ini (with private names removed). Real-world files are the best way to improve the importer.</p><p class="small">Photoloft is an independent project and is not affiliated with Google. Picasa is a trademark of Google LLC.</p><h2>Questions</h2>
+<div class="faq">
+<details><summary>Where does Picasa store star ratings?</summary><p>In a hidden .picasa.ini text file in each photo folder, not inside the image.</p></details>
+<details><summary>Will Photoloft change my originals or my .picasa.ini files?</summary><p>No. Originals are never written to and the ini files are only read.</p></details>
+<details><summary>Why can't I see .picasa.ini?</summary><p>It is a hidden file. Turn on Show hidden files in your file manager.</p></details>
+</div>
+<h2>Keep reading</h2>
+<ul><li><a href="best-picasa-alternative-2026.html">The best Picasa alternative in 2026</a></li><li><a href="back-up-photo-library-to-your-own-drive.html">Back up your photos to your own drive</a></li></ul>
+<div class="cta-box"><h2>Bring your Picasa library home</h2>
+<p>Free, open source (MIT), about 12 MB. No account, nothing uploaded.</p>
+<div class="row"><a class="btn" href="../index.html#demo">Try the live demo</a><a class="btn alt" href="https://github.com/saikatnjm/photoloft/releases/latest">Download Photoloft</a></div></div>
+</main>
+<footer><div class="wrap">
+<p><a href="https://github.com/saikatnjm/photoloft">★ Star on GitHub</a> · <a href="https://buymeacoffee.com/njmsaikat">Buy me a coffee ☕</a> · <a href="https://github.com/saikatnjm/photoloft/blob/main/LICENSE">MIT license</a></p>
+<p class="fine"><a href="../compare.html">Compare</a> · <a href="../blog/index.html">Blog</a></p>
+<p class="fine">Photoloft is an independent open-source project, not affiliated with or endorsed by Google. Picasa is a trademark of Google LLC.</p>
+</div></footer>
+<script src="../signature.js" defer></script>
+</body>
+</html>

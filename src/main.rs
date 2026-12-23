@@ -5,6 +5,7 @@
 
 mod app;
 mod edits;
+mod info;
 mod library;
 mod paths;
 mod picasa;

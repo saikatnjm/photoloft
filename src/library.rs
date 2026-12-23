@@ -20,6 +20,10 @@ pub struct Photo {
     pub folder: String,
     pub name: String,
     pub mtime: i64,
+    /// When the file was created (falls back to modified where the system does not say).
+    pub ctime: i64,
+    /// File size in bytes.
+    pub size: i64,
     /// When it was taken, `YYYY:MM:DD HH:MM:SS` (from the camera, else the file's date): sorts as text.
     pub taken: String,
     pub star: bool,
@@ -40,6 +44,7 @@ fn open_conn(path: &Path) -> rusqlite::Result<Connection> {
         "PRAGMA synchronous=NORMAL;
          PRAGMA busy_timeout=3000;
          CREATE TABLE IF NOT EXISTS roots(path TEXT PRIMARY KEY);
+         CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
          CREATE TABLE IF NOT EXISTS photos(
              id INTEGER PRIMARY KEY,
              path TEXT NOT NULL UNIQUE,
@@ -52,6 +57,8 @@ fn open_conn(path: &Path) -> rusqlite::Result<Connection> {
              edits TEXT NOT NULL DEFAULT '');
          CREATE INDEX IF NOT EXISTS photos_folder ON photos(folder);",
     )?;
+    // Added in 0.1.1; older libraries get the column (filled in by the next scan).
+    let _ = conn.execute("ALTER TABLE photos ADD COLUMN ctime INTEGER NOT NULL DEFAULT 0", []);
     Ok(conn)
 }
 
@@ -98,8 +105,17 @@ impl Library {
     }
 
     /// Every photo, by folder and then by date taken.
+    /// A small saved preference (sort order and the like).
+    pub fn setting(&self, key: &str) -> Option<String> {
+        self.conn.query_row("SELECT value FROM settings WHERE key = ?1", [key], |r| r.get(0)).ok()
+    }
+
+    pub fn set_setting(&self, key: &str, value: &str) {
+        let _ = self.conn.execute("INSERT OR REPLACE INTO settings(key, value) VALUES (?1, ?2)", [key, value]);
+    }
+
     pub fn photos(&self) -> Vec<Photo> {
-        let sql = "SELECT id, path, folder, name, mtime, taken, star, edits FROM photos ORDER BY folder, taken, name";
+        let sql = "SELECT id, path, folder, name, mtime, taken, star, edits, size, ctime FROM photos ORDER BY folder, taken, name";
         let Ok(mut st) = self.conn.prepare(sql) else { return Vec::new() };
         let rows: Vec<Photo> = match st.query_map([], |r| {
             Ok(Photo {
@@ -111,6 +127,8 @@ impl Library {
                 taken: r.get(5)?,
                 star: r.get::<_, i64>(6)? != 0,
                 edits: Edits::decode(&r.get::<_, String>(7)?),
+                size: r.get(8)?,
+                ctime: r.get(9)?,
             })
         }) {
             Ok(it) => it.flatten().collect(),
@@ -161,18 +179,23 @@ pub fn is_photo(path: &Path) -> bool {
 fn scan(db: &Path, roots: &[String], progress: &dyn Fn(usize)) -> rusqlite::Result<(usize, usize, usize)> {
     let conn = open_conn(db)?;
     let mut known: HashMap<String, (i64, i64)> = HashMap::new();
+    let mut no_ctime: HashSet<String> = HashSet::new();
     {
-        let mut st = conn.prepare("SELECT path, mtime, size FROM photos")?;
-        let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?)))?;
-        for (path, mtime, size) in rows.flatten() {
+        let mut st = conn.prepare("SELECT path, mtime, size, ctime FROM photos")?;
+        let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?, r.get::<_, i64>(3)?)))?;
+        for (path, mtime, size, ctime) in rows.flatten() {
+            if ctime == 0 {
+                no_ctime.insert(path.clone());
+            }
             known.insert(path, (mtime, size));
         }
     }
+    let mut set_ctime = conn.prepare("UPDATE photos SET ctime = ?1 WHERE path = ?2")?;
     let mut seen: HashSet<String> = HashSet::new();
     let (mut found, mut added, mut written) = (0usize, 0usize, 0usize);
     let mut upsert = conn.prepare(
-        "INSERT INTO photos(path, folder, name, mtime, size, taken, star, edits) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
-         ON CONFLICT(path) DO UPDATE SET mtime = excluded.mtime, size = excluded.size, taken = excluded.taken",
+        "INSERT INTO photos(path, folder, name, mtime, size, taken, star, edits, ctime) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+         ON CONFLICT(path) DO UPDATE SET mtime = excluded.mtime, size = excluded.size, taken = excluded.taken, ctime = excluded.ctime",
     )?;
     conn.execute_batch("BEGIN")?;
     for root in roots {
@@ -202,6 +225,11 @@ fn scan(db: &Path, roots: &[String], progress: &dyn Fn(usize)) -> rusqlite::Resu
                     .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
                     .map_or(0, |d| d.as_secs() as i64);
                 let size = meta.len() as i64;
+                let ctime = meta
+                    .created()
+                    .ok()
+                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                    .map_or(mtime, |d| d.as_secs() as i64);
                 let key = path.to_string_lossy().into_owned();
                 found += 1;
                 if found % 250 == 0 {
@@ -210,6 +238,9 @@ fn scan(db: &Path, roots: &[String], progress: &dyn Fn(usize)) -> rusqlite::Resu
                 let old = known.get(&key).copied();
                 seen.insert(key.clone());
                 if old == Some((mtime, size)) {
+                    if no_ctime.contains(&key) {
+                        set_ctime.execute(params![ctime, key])?;
+                    }
                     continue;
                 }
                 let taken = exif_date(&path).unwrap_or_else(|| format_unix(mtime));
@@ -220,7 +251,7 @@ fn scan(db: &Path, roots: &[String], progress: &dyn Fn(usize)) -> rusqlite::Resu
                 } else {
                     (false, String::new())
                 };
-                upsert.execute(params![key, folder, name, mtime, size, taken, star, edits])?;
+                upsert.execute(params![key, folder, name, mtime, size, taken, star, edits, ctime])?;
                 if old.is_none() {
                     added += 1;
                 }
