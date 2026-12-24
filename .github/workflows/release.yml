@@ -1,0 +1,119 @@
+# Build Photoloft for Linux, Windows and macOS and publish a GitHub release.
+# Trigger: push a tag like v0.2.0. Manual runs only produce workflow artifacts.
+# Asset names carry no version, so the website can link to
+# releases/latest/download/<name> and always hand out the newest build.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  linux:
+    runs-on: ubuntu-22.04   # older glibc, so it runs on more distributions
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Libraries for the window
+        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libwayland-dev libgl1-mesa-dev
+      - run: cargo build --release --locked
+      - name: Package
+        run: |
+          d=photoloft-linux-x86_64
+          mkdir -p "$d/icons"
+          cp target/release/photoloft "$d/"
+          cp packaging/linux/photoloft.desktop packaging/linux/install.sh packaging/linux/uninstall.sh README.md LICENSE "$d/"
+          for s in 16 24 32 48 64 128 256 512; do cp "packaging/icons/icon-$s.png" "$d/icons/"; done
+          chmod +x "$d/photoloft" "$d/install.sh" "$d/uninstall.sh"
+          tar czf "$d.tar.gz" "$d"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: photoloft-linux-x86_64.tar.gz
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release --locked
+      - name: Package
+        shell: bash
+        run: |
+          d=photoloft-windows-x86_64
+          mkdir "$d"
+          cp target/release/photoloft.exe README.md LICENSE "$d/"
+          7z a "$d.zip" "$d"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: photoloft-windows-x86_64.zip
+
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+      - name: Build both architectures
+        run: |
+          for t in aarch64-apple-darwin x86_64-apple-darwin; do
+            cargo build --release --locked --target $t
+          done
+      - name: Universal app bundle
+        run: |
+          v="${GITHUB_REF_NAME#v}"; [ "$GITHUB_REF_TYPE" = tag ] || v=0.0.0
+          d=photoloft-macos-universal
+          app="$d/Photoloft.app/Contents"
+          mkdir -p "$app/MacOS" "$app/Resources" icon.iconset
+          lipo -create -output "$app/MacOS/photoloft" \
+            target/aarch64-apple-darwin/release/photoloft target/x86_64-apple-darwin/release/photoloft
+          sed "s/@VERSION@/${v%%-*}/g" packaging/macos/Info.plist > "$app/Info.plist"
+          for s in 16 32 128 256 512; do
+            sips -z $s $s packaging/icon-1024.png --out icon.iconset/icon_${s}x${s}.png >/dev/null
+            sips -z $((s*2)) $((s*2)) packaging/icon-1024.png --out icon.iconset/icon_${s}x${s}@2x.png >/dev/null
+          done
+          iconutil -c icns icon.iconset -o "$app/Resources/AppIcon.icns"
+          cp README.md LICENSE "$d/"
+          # Ad-hoc signature so Apple Silicon runs it (Gatekeeper still calls it unsigned).
+          codesign --force --deep -s - "$d/Photoloft.app"
+          ditto -c -k --keepParent "$d" "$d.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: photoloft-macos-universal.zip
+
+  publish:
+    needs: [linux, windows, macos]
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Checksums
+        run: cd dist && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt
+      - name: Release notes from the changelog
+        run: |
+          v="${GITHUB_REF_NAME#v}"
+          awk -v v="$v" '$0 ~ "^## \\[" v "\\]" {on=1; next} /^## \[/ {on=0} on' CHANGELOG.md > notes.md
+          [ -s notes.md ] || echo "See CHANGELOG.md for details." > notes.md
+          cat notes.md
+      - uses: softprops/action-gh-release@v2
+        with:
+          name: Photoloft ${{ github.ref_name }}
+          body_path: notes.md
+          files: dist/*

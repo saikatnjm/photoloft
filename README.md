@@ -32,6 +32,14 @@ crops and fixes come back.
 
 Formats: JPEG, PNG, WebP, GIF, BMP, TIFF.
 
+## Download
+
+Get the newest version from [Releases](https://github.com/saikatnjm/photoloft/releases/latest):
+
+- **Windows:** `photoloft-windows-x86_64.zip`. Unzip and run `photoloft.exe`. Windows may warn that it doesn't know the app: choose *More info* → *Run anyway*.
+- **macOS:** `photoloft-macos-universal.zip` (Apple Silicon and Intel). Unzip, move *Photoloft* to Applications, then right-click it → *Open* the first time (the app isn't notarized yet).
+- **Linux:** `photoloft-linux-x86_64.tar.gz`. Unpack and run `./install.sh` (no sudo; `./uninstall.sh` removes it and never touches your photos).
+
 ## Build
 
 ```bash
