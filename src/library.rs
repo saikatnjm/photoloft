@@ -63,6 +63,7 @@ fn open_conn(path: &Path) -> rusqlite::Result<Connection> {
          CREATE INDEX IF NOT EXISTS photos_folder ON photos(folder);",
     )?;
     conn.execute_batch(crate::albums::SCHEMA)?;
+    conn.execute_batch(crate::smart::SCHEMA)?;
     conn.execute_batch(crate::tags::SCHEMA)?;
     for column in crate::tags::COLUMNS {
         let _ = conn.execute(column, []);

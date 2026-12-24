@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Download Photoloft for Windows, macOS and Linux: install steps</title>
+<meta name="description" content="Install Photoloft, the free private photo organizer, on Linux, Windows or macOS: downloads, one-line installers, first-run steps, checksums and uninstall.">
+<meta name="robots" content="index, follow, max-image-preview:large">
+<meta name="theme-color" content="#15161a">
+<link rel="canonical" href="https://photoloft.pages.dev/install.html">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Photoloft">
+<meta property="og:locale" content="en_US">
+<meta property="og:url" content="https://photoloft.pages.dev/install.html">
+<meta property="og:title" content="Download Photoloft for Windows, macOS and Linux: install steps">
+<meta property="og:description" content="Install Photoloft, the free private photo organizer, on Linux, Windows or macOS: downloads, one-line installers, first-run steps, checksums and uninstall.">
+<meta property="og:image" content="https://photoloft.pages.dev/og-image.png">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Download Photoloft for Windows, macOS and Linux: install steps">
+<meta name="twitter:description" content="Install Photoloft, the free private photo organizer, on Linux, Windows or macOS: downloads, one-line installers, first-run steps, checksums and uninstall.">
+<meta name="twitter:image" content="https://photoloft.pages.dev/og-image.png">
+<link rel="icon" type="image/svg+xml" href="icon.svg">
+<link rel="icon" type="image/png" sizes="48x48" href="favicon-48.png">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<script type="application/ld+json">{"@context": "https://schema.org", "@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Photoloft", "item": "https://photoloft.pages.dev/"}, {"@type": "ListItem", "position": 2, "name": "Install", "item": "https://photoloft.pages.dev/install.html"}]}</script>
+<link rel="stylesheet" href="pages.css">
+<link rel="stylesheet" href="download.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="nav"><div class="wrap">
+<a class="brand" href="index.html" aria-label="Photoloft home"><img src="icon.svg" alt="" width="26" height="26">Photoloft</a>
+<a class="l dm" href="index.html#demo">Live demo</a><a class="l" href="compare.html">Compare</a><a class="l dm" href="install.html" aria-current="page">Install</a><a class="l" href="blog/index.html">Blog</a>
+<a class="l cta" href="index.html#download">Download</a>
+</div></header>
+<main id="main" class="wrap">
+<p class="crumb"><a href="index.html">Photoloft</a> › Install</p>
+<h1>Install Photoloft</h1>
+<p class="lead">Free and open source. These links always give you the newest version.</p>
+<div class="row">
+<a class="btn alt" href="https://github.com/saikatnjm/photoloft/releases/latest/download/photoloft-linux-x86_64.tar.gz">Linux .tar.gz</a>
+<a class="btn alt" href="https://github.com/saikatnjm/photoloft/releases/latest/download/photoloft-windows-x86_64.zip">Windows .zip</a>
+<a class="btn alt" href="https://github.com/saikatnjm/photoloft/releases/latest/download/photoloft-macos-universal.zip">macOS .zip</a>
+</div>
+<p class="small">Jump to: <a href="#linux">Linux</a> · <a href="#windows">Windows</a> · <a href="#macos">macOS</a> · <a href="#checksum">Checksum</a> · <a href="#uninstall">Uninstall</a></p>
+
+<h2 id="linux">Linux</h2>
+<p>For 64-bit Intel/AMD. One line in a terminal, no sudo:</p>
+<pre class="cmd"><code>curl -fsSL https://photoloft.pages.dev/install.sh | sh</code></pre>
+<p>Or <a href="https://github.com/saikatnjm/photoloft/releases/latest/download/photoloft-linux-x86_64.tar.gz">download the .tar.gz</a> and, in the folder you saved it to:</p>
+<pre class="cmd"><code>tar -xzf photoloft-linux-x86_64.tar.gz&#10;./photoloft-linux-x86_64/install.sh</code></pre>
+<p>Both put the program in <code>~/.local/bin</code> and add Photoloft to your app menu.</p>
+
+<h2 id="windows">Windows</h2>
+<p>For 64-bit Windows. Open PowerShell and paste:</p>
+<pre class="cmd"><code>irm https://photoloft.pages.dev/install.ps1 | iex</code></pre>
+<p>It installs to <code>%LOCALAPPDATA%\Programs\Photoloft</code> and adds a Start menu shortcut.</p>
+<p>Or <a href="https://github.com/saikatnjm/photoloft/releases/latest/download/photoloft-windows-x86_64.zip">download the .zip</a>, right-click it → <b>Extract All</b>, and double-click <code>photoloft.exe</code>.</p>
+<div class="note"><p><b>First run:</b> Windows SmartScreen may say “Windows protected your PC”, because Photoloft isn't code-signed yet. Click <b>More info</b> → <b>Run anyway</b>.</p></div>
+
+<h2 id="macos">macOS</h2>
+<p>One app for Apple Silicon and Intel, macOS 11 or newer. Paste in Terminal to install it in your <code>~/Applications</code> folder:</p>
+<pre class="cmd"><code>curl -fsSL https://photoloft.pages.dev/install.sh | sh</code></pre>
+<p>Or <a href="https://github.com/saikatnjm/photoloft/releases/latest/download/photoloft-macos-universal.zip">download the .zip</a>, open it, and drag <b>Photoloft</b> into <b>Applications</b>.</p>
+<div class="note"><p><b>“Unidentified developer”:</b> Photoloft isn't notarized by Apple yet, so macOS may block the downloaded app. Right-click it → <b>Open</b> → <b>Open</b>. If there is no Open button (newer macOS), try to open it once, then go to <b>System Settings → Privacy &amp; Security</b> and click <b>Open Anyway</b>. You only need to do this once.</p></div>
+
+<h2 id="version">A particular version</h2>
+<p>Name a <a href="https://github.com/saikatnjm/photoloft/releases">release</a> to install it instead of the newest. Linux and macOS:</p>
+<pre class="cmd"><code>curl -fsSL https://photoloft.pages.dev/install.sh | PHOTOLOFT_VERSION=v0.1.0 sh</code></pre>
+<p>Windows:</p>
+<pre class="cmd"><code>$env:PHOTOLOFT_VERSION='v0.1.0'; irm https://photoloft.pages.dev/install.ps1 | iex</code></pre>
+<p>To update, run the one-line installer again. You can read <a href="install.sh">install.sh</a> and <a href="install.ps1">install.ps1</a> first.</p>
+
+<h2 id="checksum">Check your download</h2>
+<p>The one-line installers do this for you. By hand: save <a href="https://github.com/saikatnjm/photoloft/releases/latest/download/SHA256SUMS.txt">SHA256SUMS.txt</a> next to your file. Linux:</p>
+<pre class="cmd"><code>sha256sum -c SHA256SUMS.txt --ignore-missing</code></pre>
+<p>macOS:</p>
+<pre class="cmd"><code>shasum -a 256 -c SHA256SUMS.txt --ignore-missing</code></pre>
+<p>Both should print <code>OK</code> next to your file. On Windows, compare this hash with the line for the .zip (capital letters don't matter):</p>
+<pre class="cmd"><code>Get-FileHash .\photoloft-windows-x86_64.zip -Algorithm SHA256</code></pre>
+
+<h2 id="uninstall">Uninstall</h2>
+<p>Removing the app never touches your photos.</p>
+<h3>Linux</h3>
+<pre class="cmd"><code>curl -fsSL https://photoloft.pages.dev/install.sh | sh -s -- --uninstall</code></pre>
+<p>Or run <code>./uninstall.sh</code> from the unpacked folder.</p>
+<h3>Windows</h3>
+<p>Delete the folder <code>%LOCALAPPDATA%\Programs\Photoloft</code> and the Photoloft Start menu shortcut. If you only unzipped it, delete that folder.</p>
+<h3>macOS</h3>
+<p>Drag Photoloft to the Trash. If you used the one-line installer, this works too:</p>
+<pre class="cmd"><code>curl -fsSL https://photoloft.pages.dev/install.sh | sh -s -- --uninstall</code></pre>
+<p class="small">Your library (stars and edits) stays in <code>~/.local/share/photoloft</code> (Linux), <code>%APPDATA%\Photoloft</code> (Windows) or <code>~/Library/Application Support/Photoloft</code> (macOS). Delete it only if you want a fresh start.</p>
+</main>
+<footer><div class="wrap">
+<p><a href="https://github.com/saikatnjm/photoloft">★ Star on GitHub</a> · <a href="https://buymeacoffee.com/njmsaikat">Buy me a coffee ☕</a> · <a href="https://github.com/saikatnjm/photoloft/blob/main/LICENSE">MIT license</a></p>
+<p class="fine"><a href="compare.html">Compare</a> · <a href="install.html">Install</a> · <a href="blog/index.html">Blog</a></p>
+<p class="fine">Photoloft is an independent open-source project, not affiliated with or endorsed by Google. Picasa is a trademark of Google LLC.</p>
+</div></footer>
+<script src="download.js" defer></script>
+<script src="signature.js" defer></script>
+</body>
+</html>

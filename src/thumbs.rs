@@ -29,6 +29,8 @@ pub struct Job {
 
 pub struct Done {
     pub id: i64,
+    /// The file the job read: a failure for a name the photo no longer has means nothing.
+    pub path: PathBuf,
     /// [`Edits::encode`] of the job: a result made for other edits than the photo has now is stale.
     pub edits: String,
     /// `None`: the file could not be read as a picture.
@@ -79,7 +81,7 @@ fn worker(queue: Queue, tx: Sender<Done>, cache: PathBuf, notify: Arc<dyn Fn() +
             }
         };
         let image = thumbnail(&cache, &job).ok().map(|img| job.edits.apply(img));
-        if tx.send(Done { id: job.id, edits: job.edits.encode(), image }).is_err() {
+        if tx.send(Done { id: job.id, edits: job.edits.encode(), path: job.path, image }).is_err() {
             return; // the window has closed
         }
         notify();
@@ -89,7 +91,12 @@ fn worker(queue: Queue, tx: Sender<Done>, cache: PathBuf, notify: Arc<dyn Fn() +
 /// FNV-1a: a stable name for a cached thumbnail (the path, the date in the library, and the file's
 /// size and exact date on disk, so a file swapped for another never keeps the old picture).
 fn cache_key(path: &Path, mtime: i64) -> String {
-    let (size, exact) = std::fs::metadata(path).map_or((0, 0), |m| {
+    key_of(path, path, mtime)
+}
+
+/// The key of the name `path`, with size and date read from `file`.
+fn key_of(path: &Path, file: &Path, mtime: i64) -> String {
+    let (size, exact) = std::fs::metadata(file).map_or((0, 0), |m| {
         let exact = m.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok());
         (m.len(), exact.map_or(0, |d| d.as_nanos()))
     });
@@ -107,6 +114,17 @@ fn cache_key(path: &Path, mtime: i64) -> String {
 pub fn cached(path: &Path, mtime: i64) -> Option<image::DynamicImage> {
     let key = cache_key(path, mtime);
     image::open(crate::paths::cache_dir().join("thumbs").join(&key[..2]).join(format!("{key}.jpg"))).ok()
+}
+
+/// A photo was renamed: its cached thumbnail takes the new name's key, so it is not made again.
+/// (The path stays in the key: two files can share their size and date.)
+pub fn renamed(cache: &Path, old: &Path, new: &Path, mtime: i64) {
+    let file = |key: String| cache.join(&key[..2]).join(format!("{key}.jpg"));
+    let (from, to) = (file(key_of(old, new, mtime)), file(key_of(new, new, mtime)));
+    if let Some(dir) = to.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let _ = std::fs::rename(from, to);
 }
 
 fn thumbnail(cache: &Path, job: &Job) -> Result<RgbaImage, String> {
@@ -248,6 +266,20 @@ mod tests {
         let file = std::fs::File::options().write(true).open(&photo).unwrap();
         file.set_modified(UNIX_EPOCH + Duration::new(1000, 500_000_000)).unwrap();
         assert_ne!(bigger, cache_key(&photo, 1000), "same second");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_renamed_photo_keeps_its_cached_thumbnail() {
+        let dir = temp("renamed");
+        let (old, new, cache) = (dir.join("a.jpg"), dir.join("b.jpg"), dir.join("cache"));
+        aged(&old, 10, 1000);
+        let was = cache_key(&old, 1000);
+        aged(&cache.join(&was[..2]).join(format!("{was}.jpg")), 3, 1);
+        std::fs::rename(&old, &new).unwrap();
+        renamed(&cache, &old, &new, 1000);
+        let is = cache_key(&new, 1000);
+        assert!(cache.join(&is[..2]).join(format!("{is}.jpg")).is_file());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

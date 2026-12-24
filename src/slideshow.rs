@@ -224,14 +224,14 @@ impl Slideshow {
             match self.cur.as_ref().and_then(|s| s.tex.as_ref()) {
                 Some(tex) => draw_fit(painter, rect, tex, alpha_in),
                 None if self.cur.is_none() => {
-                    painter.text(rect.center(), Align2::CENTER_CENTER, "Loading…", FontId::proportional(15.0), theme::MUTED);
+                    painter.text(rect.center(), Align2::CENTER_CENTER, "Loading…", FontId::proportional(15.0), theme::muted_color());
                 }
                 None => {
-                    painter.text(rect.center(), Align2::CENTER_CENTER, "This photo can't be opened.", FontId::proportional(15.0), theme::MUTED);
+                    painter.text(rect.center(), Align2::CENTER_CENTER, "This photo can't be opened.", FontId::proportional(15.0), theme::muted_color());
                 }
             }
             if self.paused && overlay == 0.0 {
-                painter.text(rect.right_top() + vec2(-16.0, 16.0), Align2::RIGHT_TOP, "Paused", FontId::proportional(13.0), theme::MUTED);
+                painter.text(rect.right_top() + vec2(-16.0, 16.0), Align2::RIGHT_TOP, "Paused", FontId::proportional(13.0), theme::muted_color());
             }
         });
         if overlay > 0.0 {
@@ -260,16 +260,16 @@ impl Slideshow {
                 Frame::new().fill(Color32::from_black_alpha(190)).corner_radius(theme::PILL).inner_margin(Margin::symmetric(8, 6)).show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = theme::S1;
-                        prev = icons::icon_button(ui, Icon::ChevronLeft, "Previous (←)").clicked();
+                        prev = icons::icon_button(ui, Icon::ChevronLeft, "Previous (Left arrow key)").clicked();
                         let (icon, tip) = if self.paused { (Icon::Play, "Play (Space)") } else { (Icon::Pause, "Pause (Space)") };
                         pause = icons::icon_button(ui, icon, tip).clicked();
-                        next = icons::icon_button(ui, Icon::ChevronRight, "Next (→)").clicked();
+                        next = icons::icon_button(ui, Icon::ChevronRight, "Next (Right arrow key)").clicked();
                         ui.add_space(theme::S1);
-                        ui.label(RichText::new(format!("{} of {}", self.shown + 1, self.ids.len())).size(12.5).color(theme::MUTED));
+                        ui.label(RichText::new(format!("{} of {}", self.shown + 1, self.ids.len())).size(12.5).color(theme::muted_color()));
                         ui.add_space(theme::S1);
                         icons::toolbar_separator(ui);
                         let (r, _) = ui.allocate_exact_size(vec2(16.0, icons::HIT), egui::Sense::hover());
-                        icons::paint(ui.painter(), Rect::from_center_size(r.center(), vec2(15.0, 15.0)), Icon::Timer, theme::MUTED);
+                        icons::paint(ui.painter(), Rect::from_center_size(r.center(), vec2(15.0, 15.0)), Icon::Timer, theme::muted_color());
                         for s in [3.0, 5.0, 8.0] {
                             let kind = if self.secs == s { icons::Kind::Toggled } else { icons::Kind::Ghost };
                             if icons::button(ui, None, &format!("{s} s"), kind).on_hover_text(format!("{s} seconds per photo")).clicked() {

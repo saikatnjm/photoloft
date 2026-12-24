@@ -234,7 +234,7 @@ impl Compare {
         }
         let star = self.active_id().and_then(|id| by_id.get(&id)).is_some_and(|&i| photos[i].star);
         egui::Panel::top("compare_top")
-            .frame(Frame::new().fill(theme::PANEL).inner_margin(theme::BAR_MARGIN))
+            .frame(Frame::new().fill(theme::panel()).inner_margin(theme::BAR_MARGIN))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     if icons::icon_button(ui, Icon::ArrowLeft, "Back to library (Esc)").clicked() {
@@ -265,7 +265,7 @@ impl Compare {
                     });
                 });
             });
-        egui::CentralPanel::default().frame(Frame::new().fill(theme::BG).inner_margin(GAP)).show(ui, |ui| {
+        egui::CentralPanel::default().frame(Frame::new().fill(theme::bg()).inner_margin(GAP)).show(ui, |ui| {
             let aspects: f32 = self
                 .panes
                 .iter()
@@ -295,7 +295,7 @@ impl Compare {
     fn pane(&mut self, ui: &mut egui::Ui, i: usize, rect: Rect, photo: &Photo, thumb: Option<&TextureHandle>) {
         let ctx = ui.ctx().clone();
         let area = Rect::from_min_max(rect.min, pos2(rect.max.x, rect.max.y - STRIP)).shrink(4.0);
-        ui.painter().rect_filled(rect, theme::RADIUS, theme::PANEL);
+        ui.painter().rect_filled(rect, theme::RADIUS, theme::panel());
         let resp = ui.interact(rect, ui.scope_id().with(("pane", i)), Sense::click_and_drag());
         if resp.clicked() || resp.drag_started() {
             self.active = i;
@@ -304,7 +304,7 @@ impl Compare {
         let tex = pane.tex.as_ref().or(thumb).cloned();
         if let Some(err) = &pane.error {
             let text = format!("This photo can't be opened.\n{err}");
-            ui.painter().with_clip_rect(area).text(area.center(), Align2::CENTER_CENTER, text, FontId::proportional(13.0), theme::MUTED);
+            ui.painter().with_clip_rect(area).text(area.center(), Align2::CENTER_CENTER, text, FontId::proportional(13.0), theme::muted_color());
         } else if let Some(tex) = tex {
             let size = tex.resolution_vec2();
             let fit = (area.width() / size.x).min(area.height() / size.y);
@@ -344,7 +344,7 @@ impl Compare {
         }
         caption(ui, Rect::from_min_max(pos2(rect.min.x + 10.0, rect.max.y - STRIP), rect.max - vec2(10.0, 0.0)), photo, pane.size);
         if i == self.active {
-            ui.painter().rect_stroke(rect, theme::RADIUS, Stroke::new(2.0, theme::ACCENT), StrokeKind::Inside);
+            ui.painter().rect_stroke(rect, theme::RADIUS, Stroke::new(2.0, theme::accent()), StrokeKind::Inside);
         }
     }
 }
@@ -353,20 +353,20 @@ impl Compare {
 fn caption(ui: &egui::Ui, rect: Rect, photo: &Photo, size: [u32; 2]) {
     let p = ui.painter().with_clip_rect(rect);
     let top = rect.min.y + 13.0;
-    p.text(pos2(rect.min.x, top), Align2::LEFT_CENTER, &photo.name, FontId::proportional(13.5), theme::TEXT);
+    p.text(pos2(rect.min.x, top), Align2::LEFT_CENTER, &photo.name, FontId::proportional(13.5), theme::text());
     let y = top + 19.0;
     let mut x = rect.min.x;
-    if let Some(&c) = theme::LABEL_COLORS.get(usize::from(photo.label).wrapping_sub(1)) {
+    if let Some(&c) = theme::label_colors().get(usize::from(photo.label).wrapping_sub(1)) {
         p.circle_filled(pos2(x + 5.0, y), 5.0, c);
         x += 18.0;
     }
     for i in 0..5u8 {
-        let color = if i < photo.rating { theme::TEXT } else { theme::PRESS };
+        let color = if i < photo.rating { theme::text() } else { theme::press() };
         p.circle_filled(pos2(x + 4.0, y), 3.5, color);
         x += 11.0;
     }
     if photo.star {
-        icons::paint_star(&p, pos2(x + 9.0, y), 6.0, theme::ACCENT);
+        icons::paint_star(&p, pos2(x + 9.0, y), 6.0, theme::accent());
         x += 18.0;
     }
     let mut details = info::pretty_bytes(photo.size.max(0) as u64);
@@ -374,7 +374,7 @@ fn caption(ui: &egui::Ui, rect: Rect, photo: &Photo, size: [u32; 2]) {
         let mp = f64::from(size[0]) * f64::from(size[1]) / 1e6;
         details = format!("{} × {}  ·  {mp:.1} MP  ·  {details}", size[0], size[1]);
     }
-    p.text(pos2(x + 8.0, y), Align2::LEFT_CENTER, details, FontId::proportional(12.0), theme::MUTED);
+    p.text(pos2(x + 8.0, y), Align2::LEFT_CENTER, details, FontId::proportional(12.0), theme::muted_color());
 }
 
 #[cfg(test)]

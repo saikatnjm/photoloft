@@ -4,7 +4,7 @@ use super::{App, Group, GAP};
 use crate::icons::{self, Icon};
 use crate::library::Photo;
 use crate::theme;
-use eframe::egui::{self, pos2, vec2, Align2, Color32, FontId, Frame, Key, Margin, Rect, Sense, Stroke};
+use eframe::egui::{self, pos2, vec2, Align2, FontId, Frame, Key, Margin, Rect, Sense, Stroke};
 use std::cmp::Ordering;
 use std::ops::Range;
 
@@ -386,8 +386,8 @@ impl Scrubber {
         let x = self.strip.right() - 6.0;
         let pointer = self.resp.hover_pos().or_else(|| self.resp.interact_pointer_pos().filter(|_| self.resp.dragged()));
         let active = pointer.is_some();
-        p.line_segment([pos2(x, t.start), pos2(x, t.end)], Stroke::new(2.0, if active { theme::HOVER } else { theme::LINE }));
-        let color = if active { theme::TEXT } else { theme::MUTED };
+        p.line_segment([pos2(x, t.start), pos2(x, t.end)], Stroke::new(2.0, if active { theme::hover() } else { theme::line() }));
+        let color = if active { theme::text() } else { theme::muted_color() };
         let mut last = f32::NEG_INFINITY;
         for (k, &(year, start)) in years.iter().enumerate() {
             let mut y = at(start as f32 / n as f32);
@@ -407,10 +407,10 @@ impl Scrubber {
             Some(at) => at.y.clamp(t.start, t.end),
             None => at(fraction_of(rows.index_at(offset), n)),
         };
-        p.rect_filled(Rect::from_center_size(pos2(x, here), vec2(10.0, 4.0)), 2.0, theme::ACCENT);
+        p.rect_filled(Rect::from_center_size(pos2(x, here), vec2(10.0, 4.0)), 2.0, theme::accent());
         if let Some(pt) = pointer {
             let y = pt.y.clamp(t.start, t.end);
-            p.line_segment([pos2(x - 5.0, y), pos2(x + 4.0, y)], Stroke::new(1.0, theme::ACCENT));
+            p.line_segment([pos2(x - 5.0, y), pos2(x + 4.0, y)], Stroke::new(1.0, theme::accent()));
             let g = rows.group_of(index_at_fraction(self.fraction(y), n));
             let text = month_label(groups[g].day.and_then(|d| d.month));
             egui::Area::new(egui::Id::unique("scrubber-bubble"))
@@ -420,12 +420,12 @@ impl Scrubber {
                 .fixed_pos(pos2(self.strip.left() - 4.0, y))
                 .show(ui.ctx(), |ui| {
                     Frame::new()
-                        .fill(theme::CARD)
-                        .stroke(Stroke::new(1.0, theme::HOVER))
+                        .fill(theme::card())
+                        .stroke(Stroke::new(1.0, theme::hover()))
                         .corner_radius(theme::PILL)
                         .inner_margin(Margin::symmetric(12, 5))
                         .shadow(ui.visuals().popup_shadow)
-                        .show(ui, |ui| ui.add(egui::Label::new(egui::RichText::new(text).color(Color32::WHITE)).extend()));
+                        .show(ui, |ui| ui.add(egui::Label::new(egui::RichText::new(text).color(theme::strong())).extend()));
                 });
         }
     }
@@ -437,7 +437,7 @@ impl App {
     /// The Folders / Timeline switch beside the sort control.
     pub(super) fn grouping_switch(&mut self, ui: &mut egui::Ui) {
         let was = self.timeline;
-        Frame::new().fill(theme::CARD).corner_radius(theme::RADIUS).show(ui, |ui| {
+        Frame::new().fill(theme::card()).corner_radius(theme::RADIUS).show(ui, |ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
             if icons::icon_toggle(ui, Icon::Folder, !was, "Folders (group photos by folder)").clicked() {
                 self.set_timeline(false);

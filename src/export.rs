@@ -329,7 +329,7 @@ impl Dialog {
                 row(ui, "Save in", |ui| {
                     let (rect, _) = ui.allocate_exact_size(vec2(icons::SIZE, icons::HIT), Sense::hover());
                     let square = egui::Rect::from_center_size(rect.center(), egui::Vec2::splat(icons::SIZE));
-                    icons::paint(ui.painter(), square, Icon::Folder, theme::MUTED);
+                    icons::paint(ui.painter(), square, Icon::Folder, theme::muted_color());
                     ui.add(TextEdit::singleline(&mut self.dest).desired_width(f32::INFINITY).margin(egui::Margin::symmetric(8, 7)));
                 });
                 row(ui, "", |ui| {
@@ -357,7 +357,7 @@ impl Dialog {
 pub(crate) fn header(ui: &mut egui::Ui, icon: Icon, title: &str) -> bool {
     ui.horizontal(|ui| {
         let (rect, _) = ui.allocate_exact_size(vec2(20.0, 20.0), Sense::hover());
-        icons::paint(ui.painter(), rect, icon, theme::ACCENT);
+        icons::paint(ui.painter(), rect, icon, theme::accent());
         ui.label(RichText::new(title).size(18.0));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| icons::icon_button(ui, Icon::Close, "Close").clicked()).inner
     })
@@ -368,7 +368,7 @@ pub(crate) fn header(ui: &mut egui::Ui, icon: Icon, title: &str) -> bool {
 fn row(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui)) {
     ui.horizontal(|ui| {
         let (rect, _) = ui.allocate_exact_size(vec2(72.0, icons::HIT), Sense::hover());
-        ui.painter().text(rect.left_center(), Align2::LEFT_CENTER, label, FontId::proportional(13.5), theme::MUTED);
+        ui.painter().text(rect.left_center(), Align2::LEFT_CENTER, label, FontId::proportional(13.5), theme::muted_color());
         add(ui);
     });
 }

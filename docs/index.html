@@ -115,7 +115,7 @@ h1 em,h2 em{font-style:normal;color:var(--accent)}
 .btn{display:inline-flex;align-items:center;justify-content:center;padding:13px 28px;border-radius:8px;font-weight:600;font-size:17px;text-decoration:none;color:var(--on-fill);background:var(--fill);transition:transform .2s,filter .2s}
 .btn:hover{filter:brightness(1.1);transform:translateY(-1px)}
 .btn.alt{background:var(--card);color:var(--ink);border:1px solid var(--edge)}
-.dl.one .btn:not(.me){display:none}.dl.one.all .btn{display:inline-flex}
+.dl.one .btn:not(.me){display:none}
 .link{display:inline-block;margin-top:16px;font-size:16px;text-decoration:none}.link:hover{text-decoration:underline}
 .small{font-size:14px;color:var(--muted);margin-top:14px}
 h2{font-size:clamp(30px,5.4vw,54px);max-width:18ch;margin:0 auto}
@@ -143,17 +143,19 @@ footer{padding:100px 0 50px;color:var(--muted);font-size:14px;text-align:center}
 footer p{margin:6px 0}footer .fine{font-size:12.5px;opacity:.85}
 .rv{opacity:0;transform:translateY(8px);transition:opacity .6s ease-out,transform .6s ease-out}
 .rv.in{opacity:1;transform:none}
+@media(max-width:760px){.nav a.l.dm{display:none}}
 @media(max-width:700px){.nums{grid-template-columns:1fr;gap:36px}}
 @media(max-width:600px){.nav a.l:not(.cta){display:none}section{padding-top:72px}.hero{padding-top:44px}.rust{margin-top:72px;padding:70px 0}.btn{width:100%}body{font-size:17px}}
 @media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}.rv{opacity:1;transform:none;transition:none}.btn{transition:none}}
 </style>
 <link rel="stylesheet" href="demo.css">
+<link rel="stylesheet" href="download.css">
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
 <header class="nav"><div class="wrap">
 <a class="brand" href="./" aria-label="Photoloft home"><img src="icon.svg" alt="" width="26" height="26">Photoloft</a>
-<a class="l" href="#demo">Live demo</a><a class="l" href="#rust">Built in Rust</a><a class="l" href="#faq">FAQ</a><a class="l" href="compare.html">Compare</a><a class="l" href="blog/index.html">Blog</a>
+<a class="l" href="#demo">Live demo</a><a class="l dm" href="#rust">Built in Rust</a><a class="l dm" href="#faq">FAQ</a><a class="l" href="compare.html">Compare</a><a class="l" href="install.html">Install</a><a class="l" href="blog/index.html">Blog</a>
 <a class="l cta" href="#download">Download</a>
 </div></header>
 <main id="main">
@@ -168,7 +170,8 @@ footer p{margin:6px 0}footer .fine{font-size:12.5px;opacity:.85}
 <a class="btn" data-os="linux" href="https://github.com/saikatnjm/photoloft/releases/latest/download/photoloft-linux-x86_64.tar.gz">Download for Linux</a>
 </div>
 <a class="link" href="#demo">Try the live demo ↓</a>
-<p class="small" id="other" hidden><a href="#download" id="otherlink">Other systems</a></p>
+<p class="small others"><span id="alt" hidden>Also for<a data-os="win" href="https://github.com/saikatnjm/photoloft/releases/latest/download/photoloft-windows-x86_64.zip">Windows</a><a data-os="mac" href="https://github.com/saikatnjm/photoloft/releases/latest/download/photoloft-macos-universal.zip">Mac</a><a data-os="linux" href="https://github.com/saikatnjm/photoloft/releases/latest/download/photoloft-linux-x86_64.tar.gz">Linux</a></span><a href="install.html">Install steps</a></p>
+<div id="oneliner" hidden><span></span><pre class="cmd"><code></code></pre></div>
 </section>
 
 <section class="wrap wide demo-sec" id="demo" aria-labelledby="demo-h" style="padding-top:56px">
@@ -251,29 +254,18 @@ footer p{margin:6px 0}footer .fine{font-size:12.5px;opacity:.85}
 <a class="btn" data-os="mac" href="https://github.com/saikatnjm/photoloft/releases/latest/download/photoloft-macos-universal.zip">Download for Mac</a>
 <a class="btn" data-os="linux" href="https://github.com/saikatnjm/photoloft/releases/latest/download/photoloft-linux-x86_64.tar.gz">Download for Linux</a>
 </div>
+<p class="small"><a href="install.html">All downloads and install steps</a></p>
 </section>
 </div>
 </main>
 <footer><div class="wrap">
 <p><a href="https://github.com/saikatnjm/photoloft">★ Star on GitHub</a> · <a href="https://buymeacoffee.com/njmsaikat">Buy me a coffee ☕</a> · <a href="https://github.com/saikatnjm/photoloft/blob/main/LICENSE">MIT license</a></p>
-<p><a href="compare.html">Compare</a> · <a href="blog/index.html">Blog</a></p>
+<p><a href="compare.html">Compare</a> · <a href="install.html">Install</a> · <a href="blog/index.html">Blog</a></p>
 <p class="fine">Photoloft is an independent open-source project, not affiliated with or endorsed by Google. Picasa is a trademark of Google LLC.</p>
 </div></footer>
+<script src="download.js"></script>
 <script>
 (function(){
-var p=(navigator.userAgent||"").toLowerCase(),
-os=/android|iphone|ipad|ipod/.test(p)?"":/win/.test(p)?"win":/mac/.test(p)?"mac":/linux|x11|cros/.test(p)?"linux":"";
-var dls=document.querySelectorAll(".dl");
-if(os){
- dls.forEach(function(d){
-  var m=d.querySelector('[data-os="'+os+'"]');if(!m)return;
-  m.classList.add("me");d.classList.add("one");
-  d.querySelectorAll(".btn:not(.me)").forEach(function(b){b.classList.add("alt")});
- });
- var o=document.getElementById("other"),l=document.getElementById("otherlink");
- o.hidden=false;
- l.addEventListener("click",function(e){e.preventDefault();dls.forEach(function(d){d.classList.add("all")});o.hidden=true;});
-}
 var r=document.querySelectorAll(".rv");
 if("IntersectionObserver" in window&&!matchMedia("(prefers-reduced-motion: reduce)").matches){
  var io=new IntersectionObserver(function(es){es.forEach(function(e){if(e.isIntersecting){e.target.classList.add("in");io.unobserve(e.target)}})},{threshold:.12});

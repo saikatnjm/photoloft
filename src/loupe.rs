@@ -55,7 +55,7 @@ impl Loupe {
         let circle = Rect::from_center_size(pointer, Vec2::splat(DIAMETER));
         let shadow = Shadow { offset: [0, 6], blur: 22, spread: 0, color: Color32::from_black_alpha(140) };
         painter.add(shadow.as_shape(circle, r as u8));
-        painter.circle_filled(pointer, r, theme::BG);
+        painter.circle_filled(pointer, r, theme::bg());
         const STEPS: u32 = 72;
         let mut mesh = egui::Mesh::with_texture(tex.id());
         let mut vertex = |d: Vec2| {

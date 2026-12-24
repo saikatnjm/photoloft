@@ -231,7 +231,7 @@ impl Dupes {
         self.hovered = None;
 
         let mut again = false;
-        egui::Panel::top("dupes-top").frame(Frame::new().fill(theme::PANEL).inner_margin(theme::BAR_MARGIN)).show(ui, |ui| {
+        egui::Panel::top("dupes-top").frame(Frame::new().fill(theme::panel()).inner_margin(theme::BAR_MARGIN)).show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.set_min_height(icons::HIT);
                 if icons::icon_button(ui, Icon::ArrowLeft, "Back to library (Esc)").clicked() {
@@ -239,7 +239,7 @@ impl Dupes {
                 }
                 ui.add_space(theme::S2);
                 let (mark, _) = ui.allocate_exact_size(vec2(18.0, icons::HIT), Sense::hover());
-                icons::paint(ui.painter(), mark, Icon::Duplicates, theme::ACCENT);
+                icons::paint(ui.painter(), mark, Icon::Duplicates, theme::accent());
                 ui.label(RichText::new("Duplicates").size(17.0).strong());
                 if self.results.is_some() {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -257,7 +257,7 @@ impl Dupes {
                 action = a;
             }
         } else {
-            egui::CentralPanel::default().frame(Frame::new().fill(theme::BG)).show(ui, |ui| {
+            egui::CentralPanel::default().frame(Frame::new().fill(theme::bg())).show(ui, |ui| {
                 ui.vertical_centered(|ui| {
                     ui.add_space((ui.available_height() * 0.18).max(theme::S4));
                     if self.running.is_some() {
@@ -287,7 +287,7 @@ impl Dupes {
         }
         // A fixed width, so the choices line up on the left while the card stays centred.
         ui.allocate_ui_with_layout(vec2(CHOICE_W, 0.0), Layout::top_down(Align::Min), |ui| {
-            Frame::new().fill(theme::PANEL).corner_radius(theme::RADIUS).inner_margin(Margin::same(16)).show(ui, |ui| {
+            Frame::new().fill(theme::panel()).corner_radius(theme::RADIUS).inner_margin(Margin::same(16)).show(ui, |ui| {
                 ui.set_width(CHOICE_W - 32.0);
                 ui.label(theme::section("Where to look"));
                 ui.add_space(theme::S1);
@@ -328,7 +328,7 @@ impl Dupes {
         icons::empty_state(ui, Icon::Duplicates, "Looking for duplicates", &text);
         ui.add_space(theme::S3);
         let part = if total == 0 { 0.0 } else { done as f32 / total as f32 };
-        ui.add(egui::ProgressBar::new(part).desired_width(CHOICE_W).desired_height(8.0).fill(theme::ACCENT));
+        ui.add(egui::ProgressBar::new(part).desired_width(CHOICE_W).desired_height(8.0).fill(theme::accent()));
         ui.add_space(theme::S4);
         if icons::icon_text_button(ui, Icon::Close, "Cancel").clicked() {
             r.cancel.store(true, Ordering::Relaxed);
@@ -376,7 +376,7 @@ impl Dupes {
             } else {
                 ("All clean", "No duplicates left.")
             };
-            egui::CentralPanel::default().frame(Frame::new().fill(theme::BG)).show(ui, |ui| {
+            egui::CentralPanel::default().frame(Frame::new().fill(theme::bg())).show(ui, |ui| {
                 ui.vertical_centered(|ui| {
                     ui.add_space((ui.available_height() * 0.28).max(theme::S4));
                     icons::empty_state(ui, Icon::Check, title, text);
@@ -391,15 +391,15 @@ impl Dupes {
 
         let mut action = None;
         egui::Panel::bottom("dupes-actions")
-            .frame(Frame::new().fill(theme::PANEL).inner_margin(theme::BAR_MARGIN))
+            .frame(Frame::new().fill(theme::panel()).inner_margin(theme::BAR_MARGIN))
             .show(ui, |ui| {
                 // Warnings get their own lines, so they never squeeze the buttons.
                 if emptied > 0 {
                     let warn = format!("Every photo is ticked in {}: none would be kept.", plural(emptied, "group"));
-                    ui.label(RichText::new(warn).size(12.0).color(theme::ACCENT));
+                    ui.label(RichText::new(warn).size(12.0).color(theme::accent()));
                 }
                 if !r.note.is_empty() {
-                    ui.label(RichText::new(&r.note).size(12.0).color(theme::ACCENT));
+                    ui.label(RichText::new(&r.note).size(12.0).color(theme::accent()));
                 }
                 ui.horizontal(|ui| {
                     ui.set_min_height(icons::HIT);
@@ -446,7 +446,7 @@ impl Dupes {
                 });
             });
 
-        egui::CentralPanel::default().frame(Frame::new().fill(theme::BG).inner_margin(Margin::same(16))).show(ui, |ui| {
+        egui::CentralPanel::default().frame(Frame::new().fill(theme::bg()).inner_margin(Margin::same(16))).show(ui, |ui| {
             let found = format!("Found {} · {} can be freed", plural(rows.len(), "group"), pretty_bytes(free));
             ui.label(RichText::new(found).size(19.0).strong());
             ui.label(theme::muted("Click a photo (or press Space) to tick it, double-click to look closer."));
@@ -456,13 +456,13 @@ impl Dupes {
                     let g = &r.groups[*gi];
                     let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::hover());
                     let card = row.shrink2(vec2(0.0, 5.0));
-                    ui.painter().rect_filled(card, theme::RADIUS, theme::PANEL);
+                    ui.painter().rect_filled(card, theme::RADIUS, theme::panel());
                     let kind = match g.kind {
                         Kind::Exact => "Exact copies",
                         Kind::Similar => "Similar shots",
                     };
                     let title = format!("{kind}  ·  {}", plural(alive.len(), "photo"));
-                    ui.painter().text(card.min + vec2(12.0, 17.0), Align2::LEFT_CENTER, title, FontId::proportional(14.5), theme::TEXT);
+                    ui.painter().text(card.min + vec2(12.0, 17.0), Align2::LEFT_CENTER, title, FontId::proportional(14.5), theme::text());
 
                     // Sharpness only tells similar shots apart.
                     let sharpest = (g.kind == Kind::Similar)
@@ -490,22 +490,22 @@ impl Dupes {
                                 badges.push(("Keep", theme::ACCENT_DEEP));
                             }
                             if sharpest == Some(id) {
-                                badges.push(("Sharpest", theme::HOVER));
+                                badges.push(("Sharpest", theme::hover()));
                             }
                             if p.star {
                                 // No word: a drawn star, so four badges still fit a card.
-                                badges.push(("", theme::HOVER));
+                                badges.push(("", theme::hover()));
                             }
                             if !p.edits.is_empty() {
-                                badges.push(("Edited", theme::HOVER));
+                                badges.push(("Edited", theme::hover()));
                             }
 
                             let pic = Rect::from_min_size(at.min, vec2(CARD_W, THUMB_H));
                             let resp = ui.interact(pic, ui.scope_id().with(("dupe", id)), Sense::click());
-                            ui.painter().rect_filled(pic, theme::RADIUS, if resp.hovered() { theme::HOVER } else { theme::CARD });
+                            ui.painter().rect_filled(pic, theme::RADIUS, if resp.hovered() { theme::hover() } else { theme::card() });
                             thumbnail(ui, shared, p, pic.shrink(4.0), if on { 0.5 } else { 1.0 });
                             if on {
-                                ui.painter().rect_stroke(pic, theme::RADIUS, Stroke::new(2.0, theme::ACCENT), StrokeKind::Inside);
+                                ui.painter().rect_stroke(pic, theme::RADIUS, Stroke::new(2.0, theme::accent()), StrokeKind::Inside);
                             }
                             if resp.clicked() {
                                 on = !on;
@@ -535,14 +535,15 @@ impl Dupes {
 
                             let mut x = at.left() + 2.0;
                             for (text, fill) in badges {
-                                let galley = ui.painter().layout_no_wrap(text.into(), FontId::proportional(10.5), Color32::WHITE);
+                                let ink = if fill == theme::ACCENT_DEEP { Color32::WHITE } else { theme::text() };
+                                let galley = ui.painter().layout_no_wrap(text.into(), FontId::proportional(10.5), ink);
                                 let width = if text.is_empty() { 17.0 } else { galley.size().x + 10.0 };
                                 let pill = Rect::from_min_size(pos2(x, y + 2.0), vec2(width, galley.size().y + 4.0));
                                 ui.painter().rect_filled(pill, theme::RADIUS_SM, fill);
                                 if text.is_empty() {
-                                    icons::paint_star(ui.painter(), pill.center(), 5.5, theme::ACCENT);
+                                    icons::paint_star(ui.painter(), pill.center(), 5.5, theme::accent());
                                 } else {
-                                    ui.painter().galley(pill.min + vec2(5.0, 2.0), galley, Color32::WHITE);
+                                    ui.painter().galley(pill.min + vec2(5.0, 2.0), galley, ink);
                                 }
                                 x = pill.right() + 4.0;
                             }
@@ -560,7 +561,7 @@ impl Dupes {
                                 action = Some(Action::Open(id));
                             }
                             if on {
-                                row.label(RichText::new("To Trash").size(12.0).color(theme::ACCENT));
+                                row.label(RichText::new("To Trash").size(12.0).color(theme::accent()));
                             }
                             if resp.hovered() || tick.hovered() || look.hovered() {
                                 self.hovered = Some(id);
@@ -590,9 +591,9 @@ fn thumbnail(ui: &egui::Ui, shared: &mut Shared<'_>, p: &Photo, area: Rect, ligh
         painter.image(tex.id(), Rect::from_center_size(area.center(), size * scale), full, Color32::WHITE.gamma_multiply(light));
     } else if shared.failed.contains(&p.id) {
         let mark = Rect::from_center_size(area.center() - vec2(0.0, 10.0), vec2(20.0, 20.0));
-        icons::paint(painter, mark, Icon::Warning, theme::MUTED);
+        icons::paint(painter, mark, Icon::Warning, theme::muted_color());
         let at = area.center() + vec2(0.0, 12.0);
-        painter.text(at, Align2::CENTER_CENTER, "Can't open", FontId::proportional(12.0), theme::MUTED);
+        painter.text(at, Align2::CENTER_CENTER, "Can't open", FontId::proportional(12.0), theme::muted_color());
     } else {
         let now = Instant::now();
         if shared.pending.get(&p.id).is_none_or(|t| now.duration_since(*t) >= Duration::from_secs(4)) {

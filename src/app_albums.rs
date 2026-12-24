@@ -43,9 +43,10 @@ impl App {
         self.albums.iter().find(|a| Some(a.id) == self.album).map(|a| a.name.clone())
     }
 
-    /// The album or tag being looked at.
+    /// The album, tag or smart album being looked at.
     pub(super) fn view_name(&self) -> Option<String> {
-        self.album_name().or_else(|| self.marks.view.clone())
+        let smart = || self.smart_album().map(|s| s.name.clone());
+        self.album_name().or_else(|| self.marks.view.clone()).or_else(smart)
     }
 
     pub(super) fn refresh_albums(&mut self) {
@@ -55,12 +56,14 @@ impl App {
         }
         self.album_ids = self.album.map(|a| self.lib.album_members(a)).unwrap_or_default();
         self.groups_dirty = true;
+        self.counts_dirty = true;
     }
 
     /// Switches between All photos, Starred and an album.
     pub(super) fn show_view(&mut self, album: Option<i64>, starred: bool) {
         self.album = album;
         self.marks.view = None;
+        self.smart = None;
         self.starred_only = starred && album.is_none();
         self.clear_selection();
         self.to_top = true;
@@ -109,14 +112,14 @@ impl App {
     pub(super) fn album_list(&mut self, ui: &mut egui::Ui) {
         let mut act = None;
         let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::hover());
-        ui.painter().text(pos2(head.left() + 10.0, head.center().y), Align2::LEFT_CENTER, "ALBUMS", FontId::proportional(11.0), theme::MUTED);
+        ui.painter().text(pos2(head.left() + 10.0, head.center().y), Align2::LEFT_CENTER, "ALBUMS", FontId::proportional(11.0), theme::muted_color());
         let plus = Rect::from_center_size(pos2(head.right() - 16.0, head.center().y), vec2(24.0, 24.0));
         let resp = ui.interact(plus, ui.scope_id().with("new-album"), Sense::click()).on_hover_text("New album");
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "New album"));
         if resp.hovered() || resp.has_focus() {
-            ui.painter().rect_filled(plus, theme::RADIUS_SM, theme::HOVER);
+            ui.painter().rect_filled(plus, theme::RADIUS_SM, theme::hover());
         }
-        let color = if resp.hovered() { theme::TEXT } else { theme::MUTED };
+        let color = if resp.hovered() { theme::text() } else { theme::muted_color() };
         icons::paint(ui.painter(), Rect::from_center_size(plus.center(), vec2(12.0, 12.0)), Icon::Plus, color);
         if resp.clicked() {
             self.name_new_album(Vec::new());
@@ -165,14 +168,14 @@ impl App {
             let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::click());
             resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Create an album"));
             if resp.hovered() {
-                ui.painter().rect_filled(rect, theme::RADIUS, theme::HOVER);
+                ui.painter().rect_filled(rect, theme::RADIUS, theme::hover());
             }
             if resp.dnd_hover_payload::<DragPhotos>().is_some() {
                 drop_mark(ui, rect);
             }
             let icon = Rect::from_min_size(pos2(rect.left() + 10.0, rect.center().y - 7.5), vec2(15.0, 15.0));
-            icons::paint(ui.painter(), icon, Icon::Album, theme::MUTED);
-            ui.painter().text(pos2(rect.left() + 34.0, rect.center().y), Align2::LEFT_CENTER, "Create an album", FontId::proportional(13.5), theme::MUTED);
+            icons::paint(ui.painter(), icon, Icon::Album, theme::muted_color());
+            ui.painter().text(pos2(rect.left() + 34.0, rect.center().y), Align2::LEFT_CENTER, "Create an album", FontId::proportional(13.5), theme::muted_color());
             if let Some(drag) = resp.dnd_release_payload::<DragPhotos>() {
                 self.name_new_album(drag.0.clone());
             } else if resp.clicked() {
@@ -285,15 +288,15 @@ impl App {
 
 /// The outline of the row photos are held over.
 fn drop_mark(ui: &egui::Ui, rect: Rect) {
-    ui.painter().rect_filled(rect, theme::RADIUS, theme::ACCENT.gamma_multiply(0.22));
-    ui.painter().rect_stroke(rect, theme::RADIUS, Stroke::new(1.5, theme::ACCENT), StrokeKind::Inside);
+    ui.painter().rect_filled(rect, theme::RADIUS, theme::accent().gamma_multiply(0.22));
+    ui.painter().rect_stroke(rect, theme::RADIUS, Stroke::new(1.5, theme::accent()), StrokeKind::Inside);
 }
 
 /// "Add to album ▸" in a photo's right-click menu.
 pub(super) fn add_to_menu(ui: &mut egui::Ui, albums: &[Album], menu: &mut Option<Menu>) {
     let row = icons::menu_item(ui, Some(Icon::Album), "Add to album", "");
     let arrow = Rect::from_center_size(pos2(row.rect.right() - 14.0, row.rect.center().y), vec2(11.0, 11.0));
-    icons::paint(ui.painter(), arrow, Icon::ChevronRight, theme::MUTED);
+    icons::paint(ui.painter(), arrow, Icon::ChevronRight, theme::muted_color());
     egui::containers::menu::SubMenu::new().show(ui, &row, |ui| {
         ui.set_min_width(200.0);
         ui.set_max_width(260.0);

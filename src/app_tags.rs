@@ -40,7 +40,7 @@ pub struct Marks {
 const RATING_STEP: f32 = 10.0;
 
 pub fn label_color(label: u8) -> Option<Color32> {
-    theme::LABEL_COLORS.get((label as usize).checked_sub(1)?).copied()
+    theme::label_colors().get((label as usize).checked_sub(1)?).copied()
 }
 
 fn stars_word(n: u8) -> String {
@@ -59,6 +59,7 @@ impl App {
             }
         }
         self.groups_dirty = true;
+        self.counts_dirty = true;
     }
 
     /// The photos of the tag being looked at.
@@ -178,13 +179,13 @@ impl App {
             for (n, (rect, resp)) in cells {
                 resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, stars_word(n)));
                 let color = match over {
-                    Some(o) if n <= o => theme::ACCENT,
-                    _ if n <= shown => theme::TEXT,
-                    _ => theme::PRESS,
+                    Some(o) if n <= o => theme::accent(),
+                    _ if n <= shown => theme::text(),
+                    _ => theme::press(),
                 };
                 icons::paint_star(ui.painter(), rect.center(), 9.0, color);
                 if resp.has_focus() {
-                    ui.painter().rect_stroke(rect, theme::RADIUS_SM, Stroke::new(1.5, theme::ACCENT), StrokeKind::Inside);
+                    ui.painter().rect_stroke(rect, theme::RADIUS_SM, Stroke::new(1.5, theme::accent()), StrokeKind::Inside);
                 }
                 let tip = if n == shown { "Remove the rating (0)".into() } else { format!("{} ({n})", stars_word(n)) };
                 if resp.on_hover_text(tip).clicked() {
@@ -207,15 +208,15 @@ impl App {
                         p.circle_filled(rect.center(), 7.0, c);
                     }
                     None => {
-                        p.circle_stroke(rect.center(), 6.5, Stroke::new(1.5, theme::MUTED));
+                        p.circle_stroke(rect.center(), 6.5, Stroke::new(1.5, theme::muted_color()));
                         let d = vec2(4.0, -4.0);
-                        p.line_segment([rect.center() - d, rect.center() + d], Stroke::new(1.5, theme::MUTED));
+                        p.line_segment([rect.center() - d, rect.center() + d], Stroke::new(1.5, theme::muted_color()));
                     }
                 }
                 if label == Some(n) {
-                    p.circle_stroke(rect.center(), 11.0, Stroke::new(1.5, theme::TEXT));
+                    p.circle_stroke(rect.center(), 11.0, Stroke::new(1.5, theme::text()));
                 } else if resp.hovered() || resp.has_focus() {
-                    p.circle_stroke(rect.center(), 11.0, Stroke::new(1.0, theme::MUTED));
+                    p.circle_stroke(rect.center(), 11.0, Stroke::new(1.0, theme::muted_color()));
                 }
                 let key = if (1..=4).contains(&n) { format!(" ({})", n + 5) } else { String::new() };
                 let tip = if n == 0 { "No label".into() } else { format!("{name}{key}") };
@@ -313,16 +314,16 @@ impl App {
                 for t in &self.marks.tags {
                     let Some(&n) = have.get(&t.id) else { continue };
                     let some = n < ids.len();
-                    let color = if some { theme::MUTED } else { theme::TEXT };
+                    let color = if some { theme::muted_color() } else { theme::text() };
                     let max = (ui.max_rect().width() - 34.0).max(40.0);
                     let mut job = egui::text::LayoutJob::simple_singleline(t.name.clone(), FontId::proportional(12.5), color);
                     job.wrap = egui::text::TextWrapping::truncate_at_width(max);
                     let text = ui.painter().layout_job(job);
                     let (rect, resp) = ui.allocate_exact_size(vec2(text.size().x + 32.0, 24.0), Sense::hover());
                     let p = ui.painter();
-                    p.rect_filled(rect, theme::PILL, if some { theme::PANEL } else { theme::CARD });
+                    p.rect_filled(rect, theme::PILL, if some { theme::panel() } else { theme::card() });
                     if some {
-                        p.rect_stroke(rect, theme::PILL, Stroke::new(1.0, theme::PRESS), StrokeKind::Inside);
+                        p.rect_stroke(rect, theme::PILL, Stroke::new(1.0, theme::press()), StrokeKind::Inside);
                     }
                     p.galley(pos2(rect.left() + 10.0, rect.center().y - text.size().y / 2.0), text, color);
                     if some {
@@ -334,9 +335,9 @@ impl App {
                     let close = ui.interact(x, ui.scope_id().with(("untag", t.id)), Sense::click());
                     close.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Remove tag {}", t.name)));
                     if close.hovered() || close.has_focus() {
-                        ui.painter().circle_filled(x.center(), 9.0, theme::PRESS);
+                        ui.painter().circle_filled(x.center(), 9.0, theme::press());
                     }
-                    icons::paint(ui.painter(), Rect::from_center_size(x.center(), vec2(9.0, 9.0)), Icon::Close, theme::MUTED);
+                    icons::paint(ui.painter(), Rect::from_center_size(x.center(), vec2(9.0, 9.0)), Icon::Close, theme::muted_color());
                     if close.on_hover_text("Remove").clicked() {
                         remove = Some(t.id);
                     }
@@ -411,7 +412,7 @@ impl App {
     pub(super) fn tag_list(&mut self, ui: &mut egui::Ui) {
         let (head, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::click());
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Show or hide tags"));
-        let color = if resp.hovered() || resp.has_focus() { theme::TEXT } else { theme::MUTED };
+        let color = if resp.hovered() || resp.has_focus() { theme::text() } else { theme::muted_color() };
         ui.painter().text(pos2(head.left() + 10.0, head.center().y), Align2::LEFT_CENTER, "TAGS", FontId::proportional(11.0), color);
         let chevron = Rect::from_center_size(pos2(head.right() - 16.0, head.center().y), vec2(11.0, 11.0));
         if self.marks.open {
@@ -592,7 +593,7 @@ pub(super) fn mark_menu(ui: &mut egui::Ui, now: Option<(u8, u8)>, menu: &mut Opt
     let sub = |ui: &mut egui::Ui, icon: Icon, text: &str, items: &mut dyn FnMut(&mut egui::Ui)| {
         let row = icons::menu_item(ui, Some(icon), text, "");
         let arrow = Rect::from_center_size(pos2(row.rect.right() - 14.0, row.rect.center().y), vec2(11.0, 11.0));
-        icons::paint(ui.painter(), arrow, Icon::ChevronRight, theme::MUTED);
+        icons::paint(ui.painter(), arrow, Icon::ChevronRight, theme::muted_color());
         egui::containers::menu::SubMenu::new().show(ui, &row, |ui| {
             ui.set_min_width(200.0);
             items(ui);
@@ -661,7 +662,7 @@ pub(super) fn badges(painter: &egui::Painter, image: Rect, p: &Photo, hover: Opt
     painter.rect_filled(strip, theme::PILL, Color32::from_black_alpha(165));
     for n in 1..=slots {
         let color = match over {
-            Some(o) if n <= o => theme::ACCENT,
+            Some(o) if n <= o => theme::ACCENT_ON_DARK,
             _ if n <= p.rating => Color32::WHITE,
             _ => Color32::from_white_alpha(70),
         };

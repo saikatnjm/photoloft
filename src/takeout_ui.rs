@@ -240,11 +240,11 @@ impl Takeout {
                     let r = self.running.as_ref();
                     let fraction = r.map_or(0.0, |r| r.done.load(Ordering::Relaxed) as f32 / r.total.load(Ordering::Relaxed).max(1) as f32);
                     ui.add(egui::ProgressBar::new(fraction).desired_height(8.0).corner_radius(4).fill(theme::ACCENT_DEEP));
-                    ui.label(RichText::new(progress).color(theme::ACCENT));
+                    ui.label(RichText::new(progress).color(theme::accent()));
                 } else if !self.note.is_empty() {
-                    ui.add(Label::new(RichText::new(&self.note).color(theme::ACCENT)).wrap());
+                    ui.add(Label::new(RichText::new(&self.note).color(theme::accent())).wrap());
                 } else if let (Err(why), false) = (self.ready(), self.sources.is_empty()) {
-                    ui.label(RichText::new(why).color(theme::ACCENT));
+                    ui.label(RichText::new(why).color(theme::accent()));
                 }
 
                 ui.add_space(theme::S2);

@@ -189,16 +189,16 @@ impl Viewer {
                 Frame::new().fill(Color32::from_black_alpha(190)).corner_radius(theme::PILL).inner_margin(Margin::symmetric(8, 6)).show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = theme::S1;
-                        let prev = ui.add_enabled_ui(pos.is_some_and(|p| p > 0), |ui| icons::icon_button(ui, Icon::ChevronLeft, "Previous photo (←)"));
+                        let prev = ui.add_enabled_ui(pos.is_some_and(|p| p > 0), |ui| icons::icon_button(ui, Icon::ChevronLeft, "Previous photo (Left arrow key)"));
                         if prev.inner.clicked() {
                             *act = Action::Prev;
                         }
                         if let Some(p) = pos {
                             ui.add_space(theme::S1);
-                            ui.label(RichText::new(format!("{} of {}", p + 1, total)).size(12.5).color(theme::MUTED));
+                            ui.label(RichText::new(format!("{} of {}", p + 1, total)).size(12.5).color(theme::muted_color()));
                             ui.add_space(theme::S1);
                         }
-                        let next = ui.add_enabled_ui(pos.is_some_and(|p| p + 1 < total), |ui| icons::icon_button(ui, Icon::ChevronRight, "Next photo (→)"));
+                        let next = ui.add_enabled_ui(pos.is_some_and(|p| p + 1 < total), |ui| icons::icon_button(ui, Icon::ChevronRight, "Next photo (Right arrow key)"));
                         if next.inner.clicked() {
                             *act = Action::Next;
                         }
@@ -388,7 +388,7 @@ impl Viewer {
         // Top bar: back and name on the left; photo actions, then previous / next on the right.
         if !fullscreen {
             egui::Panel::top("viewer_top")
-                .frame(Frame::new().fill(theme::PANEL).inner_margin(theme::BAR_MARGIN))
+                .frame(Frame::new().fill(theme::panel()).inner_margin(theme::BAR_MARGIN))
                 .show(ui, |ui| {
                     let compact = ui.available_width() < 1000.0;
                     ui.horizontal(|ui| {
@@ -398,13 +398,13 @@ impl Viewer {
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             let has_next = pos.is_some_and(|p| p + 1 < total);
                             let has_prev = pos.is_some_and(|p| p > 0);
-                            if ui.add_enabled_ui(has_next, |ui| icons::icon_button(ui, Icon::ChevronRight, "Next photo (→)")).inner.clicked() {
+                            if ui.add_enabled_ui(has_next, |ui| icons::icon_button(ui, Icon::ChevronRight, "Next photo (Right arrow key)")).inner.clicked() {
                                 act = Action::Next;
                             }
                             if let Some(p) = pos {
                                 ui.label(theme::muted(format!("{} of {}", p + 1, total)));
                             }
-                            if ui.add_enabled_ui(has_prev, |ui| icons::icon_button(ui, Icon::ChevronLeft, "Previous photo (←)")).inner.clicked() {
+                            if ui.add_enabled_ui(has_prev, |ui| icons::icon_button(ui, Icon::ChevronLeft, "Previous photo (Left arrow key)")).inner.clicked() {
                                 act = Action::Prev;
                             }
                             icons::toolbar_separator(ui);
@@ -461,7 +461,7 @@ impl Viewer {
             egui::Panel::right("viewer_fixes")
                 .resizable(false)
                 .exact_size(236.0)
-                .frame(Frame::new().fill(theme::PANEL).inner_margin(Margin { left: 16, right: 16, top: 16, bottom: 16 }))
+                .frame(Frame::new().fill(theme::panel()).inner_margin(Margin { left: 16, right: 16, top: 16, bottom: 16 }))
                 .show(ui, |ui| {
                     ui.label(RichText::new("Basic fixes").size(17.0).strong());
                     ui.add_space(theme::S3);
@@ -523,7 +523,7 @@ impl Viewer {
                     ui.add_space(theme::S4);
                     ui.horizontal(|ui| {
                         let (r, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
-                        icons::paint(ui.painter(), r, Icon::Sun, theme::MUTED);
+                        icons::paint(ui.painter(), r, Icon::Sun, theme::muted_color());
                         ui.label(theme::section("Fill light"));
                     });
                     ui.spacing_mut().slider_width = ui.available_width();
@@ -558,7 +558,7 @@ impl Viewer {
 
                     ui.add_space(theme::S4);
                     let (line, _) = ui.allocate_exact_size(vec2(full, 1.0), Sense::hover());
-                    ui.painter().hline(line.x_range(), line.center().y, Stroke::new(1.0, theme::LINE));
+                    ui.painter().hline(line.x_range(), line.center().y, Stroke::new(1.0, theme::line()));
                     ui.add_space(theme::S3);
                     let undo = ui.add_enabled_ui(!e.is_empty(), |ui| icons::button_sized(ui, Some(Icon::Undo), "Undo all edits", icons::Kind::Secondary, full));
                     if undo.inner.clicked() {
@@ -571,7 +571,7 @@ impl Viewer {
                 });
         }
 
-        let (bg, pad) = if fullscreen { (Color32::BLACK, 0.0) } else { (theme::BG, 18.0) };
+        let (bg, pad) = if fullscreen { (Color32::BLACK, 0.0) } else { (theme::bg(), 18.0) };
         egui::CentralPanel::default().frame(Frame::new().fill(bg)).show(ui, |ui| {
             let mut area = ui.max_rect().shrink(pad);
             // The caption, rating and label sit quietly under the photo.
@@ -588,7 +588,7 @@ impl Viewer {
                         format!("This photo can't be opened.\n{err}\n\nPress Esc to go back.")
                     },
                     FontId::proportional(15.0),
-                    theme::MUTED,
+                    theme::muted_color(),
                 );
                 return;
             }
@@ -612,10 +612,10 @@ impl Viewer {
             if self.zoom > 1.001 {
                 let text = format!("{:.1}×  ·  double-click to fit", self.zoom);
                 let at = area.right_bottom() - vec2(8.0, 8.0);
-                let g = ui.painter().layout_no_wrap(text, FontId::proportional(12.0), theme::TEXT);
+                let g = ui.painter().layout_no_wrap(text, FontId::proportional(12.0), theme::text());
                 let pill = Rect::from_min_size(at - g.size() - vec2(16.0, 8.0), g.size() + vec2(16.0, 8.0));
                 ui.painter().rect_filled(pill, 999.0, Color32::from_black_alpha(150));
-                ui.painter().galley(pill.min + vec2(8.0, 4.0), g, theme::TEXT);
+                ui.painter().galley(pill.min + vec2(8.0, 4.0), g, theme::text());
             }
             if !ready {
                 ui.put(Rect::from_min_size(area.right_top() - vec2(28.0, 0.0), vec2(20.0, 20.0)), egui::Spinner::new());
@@ -652,7 +652,7 @@ impl Viewer {
                     p.rect_filled(Rect::from_min_max(pos2(r.min.x, sel.max.y), r.max), 0.0, shade);
                     p.rect_filled(Rect::from_min_max(pos2(r.min.x, sel.min.y), pos2(sel.min.x, sel.max.y)), 0.0, shade);
                     p.rect_filled(Rect::from_min_max(pos2(sel.max.x, sel.min.y), pos2(r.max.x, sel.max.y)), 0.0, shade);
-                    p.rect_stroke(sel, 0.0, Stroke::new(2.0, theme::ACCENT), StrokeKind::Outside);
+                    p.rect_stroke(sel, 0.0, Stroke::new(2.0, theme::accent()), StrokeKind::Outside);
                 }
             }
             let want = self.wanted(&photo.edits);
@@ -671,7 +671,7 @@ impl Viewer {
 
 /// Draws the label dot, rating and caption centred at the bottom of `area`; returns their height.
 fn marks_line(ui: &egui::Ui, area: Rect, photo: &Photo) -> f32 {
-    let mut job = egui::text::LayoutJob::simple(photo.caption.clone(), FontId::proportional(13.5), theme::MUTED, area.width() - 24.0);
+    let mut job = egui::text::LayoutJob::simple(photo.caption.clone(), FontId::proportional(13.5), theme::muted_color(), area.width() - 24.0);
     job.halign = Align::Center;
     job.wrap.max_rows = 3;
     let text = (!photo.caption.is_empty()).then(|| ui.painter().layout_job(job));
@@ -682,17 +682,17 @@ fn marks_line(ui: &egui::Ui, area: Rect, photo: &Photo) -> f32 {
     if marks {
         let dot = if photo.label > 0 { 18.0 } else { 0.0 };
         let mut x = area.center().x - (dot + f32::from(photo.rating) * 13.0) / 2.0;
-        if let Some(&c) = theme::LABEL_COLORS.get(usize::from(photo.label).wrapping_sub(1)) {
+        if let Some(&c) = theme::label_colors().get(usize::from(photo.label).wrapping_sub(1)) {
             ui.painter().circle_filled(pos2(x + 6.0, y + 7.0), 5.5, c);
             x += dot;
         }
         for i in 0..photo.rating {
-            icons::paint_star(ui.painter(), pos2(x + 6.5 + f32::from(i) * 13.0, y + 7.0), 6.0, theme::TEXT);
+            icons::paint_star(ui.painter(), pos2(x + 6.5 + f32::from(i) * 13.0, y + 7.0), 6.0, theme::text());
         }
         y += 18.0;
     }
     if let Some(t) = text {
-        ui.painter().galley(pos2(area.center().x, y), t, theme::MUTED);
+        ui.painter().galley(pos2(area.center().x, y), t, theme::muted_color());
     }
     height
 }

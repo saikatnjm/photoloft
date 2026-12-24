@@ -2,6 +2,12 @@
 //! (newest folder first, like Picasa), and the viewer on double-click.
 #[path = "app_albums.rs"]
 mod app_albums;
+#[path = "app_rename.rs"]
+mod app_rename;
+#[path = "app_settings.rs"]
+mod app_settings;
+#[path = "app_smart.rs"]
+mod app_smart;
 #[path = "app_tags.rs"]
 mod app_tags;
 #[path = "app_timeline.rs"]
@@ -12,9 +18,9 @@ use crate::backup::Backup;
 use crate::compare::{self, Compare};
 use crate::dupes_ui::{self, Dupes};
 use crate::export::{self, Outcome};
-use crate::search::Filter;
 use crate::library::{self, pretty_date, Library, Photo, ScanMsg};
 use crate::slideshow::Slideshow;
+use crate::smart::Smart;
 use crate::takeout_ui::{self, Takeout};
 use crate::thumbs::{Job, Thumbs};
 use crate::viewer::{Action, Viewer};
@@ -160,6 +166,18 @@ pub struct App {
     naming: Option<app_albums::Naming>,
     /// An album waiting for "Delete album" in the confirm window.
     confirm_delete_album: Option<i64>,
+    /// Saved searches, how many photos each matches, and the one being looked at.
+    smarts: Vec<Smart>,
+    smart_counts: Vec<usize>,
+    /// Photos, marks, albums or smart albums changed since they were counted.
+    counts_dirty: bool,
+    smart: Option<i64>,
+    smart_edit: Option<app_smart::Editing>,
+    /// The rename dialog, and the last rename for Undo.
+    renaming: Option<app_rename::Renaming>,
+    renamed: Option<(Vec<crate::rename::Done>, Instant)>,
+    /// The rename came after the last move to the Trash, so Undo takes it first.
+    rename_latest: bool,
     /// Start the grid from the top (another view was chosen).
     to_top: bool,
     cell: f32,
@@ -186,12 +204,18 @@ pub struct App {
     compare: Option<Compare>,
     show_folders: bool,
     show_about: bool,
+    show_settings: bool,
+    prefs: app_settings::Prefs,
     add_path: String,
     note: String,
     /// `PHOTOLOFT_SHOT=file.png`: save one screenshot once the window has settled, then quit
     /// (`PHOTOLOFT_SHOT_OPEN=1` opens the first photo first). For README and release checks.
     shot: Option<PathBuf>,
     shot_open: bool,
+    /// `PHOTOLOFT_SHOT_DIALOG=settings|rename|compare`: open that first (rename and compare pick
+    /// the first photos shown).
+    shot_dialog: Option<String>,
+    shot_after: u64,
     shot_sent: bool,
 }
 
@@ -258,6 +282,14 @@ impl App {
             album_ids: HashSet::new(),
             naming: None,
             confirm_delete_album: None,
+            smarts: Vec::new(),
+            smart_counts: Vec::new(),
+            counts_dirty: true,
+            smart: None,
+            smart_edit: None,
+            renaming: None,
+            renamed: None,
+            rename_latest: false,
             to_top: false,
             cell: 168.0,
             selected: None,
@@ -276,12 +308,19 @@ impl App {
             compare: None,
             show_folders: false,
             show_about: false,
+            show_settings: false,
+            prefs: app_settings::Prefs::default(),
             add_path: paths::pictures_dir().to_string_lossy().into_owned(),
             note: String::new(),
             shot: std::env::var_os("PHOTOLOFT_SHOT").map(PathBuf::from),
             shot_open: std::env::var_os("PHOTOLOFT_SHOT_OPEN").is_some(),
+            shot_dialog: std::env::var("PHOTOLOFT_SHOT_DIALOG").ok(),
+            shot_after: 0,
             shot_sent: false,
         };
+        app.load_prefs();
+        theme::show(&cc.egui_ctx, app.prefs.theme);
+        app.smarts = app.lib.smart_albums();
         app.marks.open = app.lib.setting("tags_open").is_none_or(|v| v == "1");
         app.reload();
         // For screenshots: start in this album.
@@ -324,12 +363,8 @@ impl App {
         self.groups_dirty = false;
         self.rows = None;
         let q = self.search.trim();
-        let filter = (!q.is_empty()).then(|| {
-            Filter::new(q, &self.marks.tags, |name| {
-                let album = self.albums.iter().find(|a| a.name.to_lowercase() == name);
-                album.map(|a| self.lib.album_members(a.id)).unwrap_or_default()
-            })
-        });
+        let filter = (!q.is_empty()).then(|| self.filter_for(q));
+        let saved = self.smart_album().map(|s| self.filter_for(&s.query));
         let no_tags = Vec::new();
         let mut groups: Vec<Group> = Vec::new();
         for (i, p) in self.photos.iter().enumerate() {
@@ -337,6 +372,9 @@ impl App {
                 continue;
             }
             if filter.as_ref().is_some_and(|f| !f.matches(p, self.marks.of_photo.get(&p.id).unwrap_or(&no_tags))) {
+                continue;
+            }
+            if saved.as_ref().is_some_and(|f| !f.matches(p, self.marks.of_photo.get(&p.id).unwrap_or(&no_tags))) {
                 continue;
             }
             match groups.last_mut() {
@@ -388,7 +426,7 @@ impl App {
         self.side_folders = groups.iter().map(|g| (g.folder.clone(), g.name.clone(), g.items.len())).collect();
         // An album or a tag is one list, whatever folders its photos are in.
         let album = self.view_name();
-        if album.is_some() {
+        if self.album.is_some() || self.marks.view.is_some() {
             let tagged = self.tag_view_photos();
             let ids = tagged.as_ref().unwrap_or(&self.album_ids);
             for g in &mut groups {
@@ -424,6 +462,9 @@ impl App {
         self.picked.retain(|id| shown.contains(id));
         if self.selected.is_some_and(|id| !shown.contains(&id)) {
             self.selected = None;
+        }
+        if self.counts_dirty {
+            self.count_smarts();
         }
     }
 
@@ -547,6 +588,7 @@ impl App {
                     );
                     self.textures.insert(done.id, (tex, self.frame));
                 }
+                None if self.by_id.get(&done.id).is_some_and(|&i| self.photos[i].path != done.path) => {}
                 None => {
                     self.failed.insert(done.id);
                 }
@@ -711,7 +753,7 @@ impl App {
         if ids.is_empty() || self.trashing.is_some() {
             return;
         }
-        if ids.len() > 10 {
+        if ids.len() > 10 && self.prefs.confirm_trash {
             self.confirm_trash = Some(ids);
         } else {
             self.start_trash(ctx, ids);
@@ -786,11 +828,23 @@ impl App {
         };
         if !moved.is_empty() {
             self.undo = Some((moved, Instant::now()));
+            self.rename_latest = false;
         }
     }
 
     /// Brings the last batch back from the Trash, with stars, edits, ratings and tags.
     fn undo_trash(&mut self) {
+        // A rename made since the last delete is undone first (in the grid, where paths are not held).
+        let grid = self.viewer.is_none() && self.compare.is_none() && !self.dupes.open;
+        // Like the button, it is on offer for a short while only.
+        if self.renamed.as_ref().is_some_and(|(_, at)| at.elapsed().as_secs() >= 20) {
+            self.renamed = None;
+            self.rename_latest = false;
+        }
+        if grid && self.renamed.is_some() && (self.rename_latest || self.undo.is_none()) {
+            self.undo_rename();
+            return;
+        }
         let Some((batch, _)) = self.undo.take() else { return };
         let (mut back, mut first) = (0, None);
         let mut errors = Vec::new();
@@ -845,8 +899,8 @@ impl App {
                 ui.set_width(360.0);
                 ui.horizontal(|ui| {
                     let (r, _) = ui.allocate_exact_size(vec2(40.0, 40.0), Sense::hover());
-                    ui.painter().circle_filled(r.center(), 20.0, theme::ACCENT.gamma_multiply(0.16));
-                    icons::paint(ui.painter(), Rect::from_center_size(r.center(), vec2(20.0, 20.0)), Icon::Trash, theme::ACCENT);
+                    ui.painter().circle_filled(r.center(), 20.0, theme::accent().gamma_multiply(0.16));
+                    icons::paint(ui.painter(), Rect::from_center_size(r.center(), vec2(20.0, 20.0)), Icon::Trash, theme::accent());
                     ui.add_space(theme::S1);
                     ui.vertical(|ui| {
                         ui.label(RichText::new(format!("Move {n} photos to the Trash?")).size(17.0).strong());
@@ -1033,16 +1087,16 @@ impl App {
 
     fn welcome_ui(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
-        egui::CentralPanel::default().frame(Frame::new().fill(theme::BG)).show(ui, |ui| {
+        egui::CentralPanel::default().frame(Frame::new().fill(theme::bg())).show(ui, |ui| {
             ui.vertical_centered(|ui| {
                 ui.add_space((ui.available_height() * 0.2).max(theme::S4));
                 let (r, _) = ui.allocate_exact_size(vec2(88.0, 88.0), Sense::hover());
-                ui.painter().circle_filled(r.center(), 44.0, theme::ACCENT.gamma_multiply(0.14));
-                icons::paint(ui.painter(), Rect::from_center_size(r.center(), vec2(40.0, 40.0)), Icon::Photos, theme::ACCENT);
+                ui.painter().circle_filled(r.center(), 44.0, theme::accent().gamma_multiply(0.14));
+                icons::paint(ui.painter(), Rect::from_center_size(r.center(), vec2(40.0, 40.0)), Icon::Photos, theme::accent());
                 ui.add_space(theme::S3);
-                ui.label(RichText::new("Welcome to Photoloft").size(30.0).strong().color(theme::TEXT));
+                ui.label(RichText::new("Welcome to Photoloft").size(30.0).strong().color(theme::text()));
                 ui.add_space(theme::S1);
-                ui.label(RichText::new("Your photos, at home on your computer.").size(16.0).color(theme::MUTED));
+                ui.label(RichText::new("Your photos, at home on your computer.").size(16.0).color(theme::muted_color()));
                 ui.label(theme::muted("Fast, simple and private. Nothing is uploaded, nothing is moved.").size(13.0));
                 ui.add_space(theme::S4 + theme::S2);
                 let pictures = paths::pictures_dir();
@@ -1080,7 +1134,7 @@ impl App {
                 ui.label(theme::muted("Tip: you can also drop a folder onto this window."));
                 if !self.note.is_empty() {
                     ui.add_space(theme::S3);
-                    ui.label(RichText::new(&self.note).color(theme::ACCENT));
+                    ui.label(RichText::new(&self.note).color(theme::accent()));
                 }
             });
         });
@@ -1089,7 +1143,7 @@ impl App {
     fn top_bar(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         egui::Panel::top("top")
-            .frame(Frame::new().fill(theme::PANEL).inner_margin(theme::BAR_MARGIN))
+            .frame(Frame::new().fill(theme::panel()).inner_margin(theme::BAR_MARGIN))
             .show(ui, |ui| {
                 // Below ~1180 px the named buttons fold to icons (their words move to the tooltip).
                 let compact = ui.available_width() < 1180.0;
@@ -1100,13 +1154,13 @@ impl App {
                         if icons::icon_button(ui, Icon::ArrowLeft, "Back to all photos (Esc)").clicked() {
                             self.show_view(None, false);
                         }
-                        let name = RichText::new(name).size(15.0).strong().color(theme::ACCENT);
+                        let name = RichText::new(name).size(15.0).strong().color(theme::accent());
                         ui.scope(|ui| {
                             ui.set_max_width(if compact { 110.0 } else { 200.0 });
                             ui.add(egui::Label::new(name).truncate());
                         });
                     } else {
-                        ui.label(RichText::new("Photoloft").size(17.0).strong().color(theme::ACCENT));
+                        ui.label(RichText::new("Photoloft").size(17.0).strong().color(theme::accent()));
                     }
                     ui.add_space(theme::S3);
                     let w = (ui.available_width() * 0.24).clamp(150.0, 280.0);
@@ -1117,7 +1171,7 @@ impl App {
                             .desired_width(w),
                     );
                     let glass = Rect::from_center_size(pos2(search.rect.left() + 16.0, search.rect.center().y), vec2(14.0, 14.0));
-                    let glass_color = if search.has_focus() { theme::TEXT } else { theme::MUTED };
+                    let glass_color = if search.has_focus() { theme::text() } else { theme::muted_color() };
                     icons::paint(ui.painter(), glass, Icon::Search, glass_color);
                     if search.changed() {
                         self.groups_dirty = true;
@@ -1143,6 +1197,9 @@ impl App {
                     if !self.search.is_empty() && icons::icon_button(ui, Icon::Close, "Clear search").clicked() {
                         self.search.clear();
                         self.groups_dirty = true;
+                    }
+                    if !self.search.trim().is_empty() && icons::icon_button(ui, Icon::Funnel, "Save as smart album").clicked() {
+                        self.save_search();
                     }
                     let before = (self.sort_by, self.sort_desc, self.by_folder);
                     let (down, up) = self.sort_by.directions();
@@ -1213,7 +1270,7 @@ impl App {
                         }
                     });
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let more = icons::icon_button(ui, Icon::More, "More: folders, rescan, about");
+                        let more = icons::icon_button(ui, Icon::More, "More: folders, rescan, settings, about");
                         let busy = self.scan_rx.is_some();
                         egui::Popup::menu(&more).show(|ui| {
                             ui.set_min_width(220.0);
@@ -1227,6 +1284,9 @@ impl App {
                                 self.takeout.open = true;
                             }
                             icons::menu_separator(ui);
+                            if icons::menu_item(ui, Some(Icon::Sun), "Settings…", "Ctrl+,").clicked() {
+                                self.show_settings = true;
+                            }
                             if icons::menu_item(ui, Some(Icon::Heart), "About Photoloft", "").clicked() {
                                 self.show_about = true;
                             }
@@ -1245,14 +1305,14 @@ impl App {
                         icons::toolbar_separator(ui);
                         // Thumbnail size: a small photo, the slider, a big photo (Ctrl + wheel too).
                         let big = ui.allocate_exact_size(vec2(18.0, icons::HIT), Sense::hover()).0;
-                        icons::paint(ui.painter(), Rect::from_center_size(big.center(), vec2(16.0, 16.0)), Icon::Photo, theme::MUTED);
+                        icons::paint(ui.painter(), Rect::from_center_size(big.center(), vec2(16.0, 16.0)), Icon::Photo, theme::muted_color());
                         ui.spacing_mut().slider_width = if compact { 64.0 } else { 96.0 };
                         ui.spacing_mut().interact_size.y = 18.0;
                         ui.visuals_mut().selection.bg_fill = theme::ACCENT_DEEP; // the slider's filled part
                         ui.add(egui::Slider::new(&mut self.cell, 110.0..=300.0).show_value(false).handle_shape(egui::style::HandleShape::Circle))
                             .on_hover_text("Thumbnail size (Ctrl + mouse wheel)");
                         let small = ui.allocate_exact_size(vec2(12.0, icons::HIT), Sense::hover()).0;
-                        icons::paint(ui.painter(), Rect::from_center_size(small.center(), vec2(11.0, 11.0)), Icon::Photo, theme::MUTED);
+                        icons::paint(ui.painter(), Rect::from_center_size(small.center(), vec2(11.0, 11.0)), Icon::Photo, theme::muted_color());
                         if busy {
                             ui.add_space(theme::S2);
                             ui.spinner().on_hover_text("Looking for photos…");
@@ -1264,12 +1324,14 @@ impl App {
 
     fn status_bar(&mut self, ui: &mut egui::Ui) {
         egui::Panel::bottom("status")
-            .frame(Frame::new().fill(theme::PANEL).inner_margin(Margin::symmetric(16, 4)))
+            .frame(Frame::new().fill(theme::panel()).inner_margin(Margin::symmetric(16, 4)))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.set_min_height(icons::HIT);
                     let shown: usize = self.groups.iter().map(|g| g.items.len()).sum();
-                    let folders = if self.album.is_some() {
+                    let folders = if self.smart.is_some() {
+                        "in this smart album".into()
+                    } else if self.album.is_some() {
                         "in this album".into()
                     } else if self.marks.view.is_some() {
                         "with this tag".into()
@@ -1283,7 +1345,7 @@ impl App {
                     }
                     if let Some(progress) = self.backup.progress() {
                         ui.label(theme::muted("·"));
-                        ui.label(RichText::new(progress).size(12.0).color(theme::ACCENT));
+                        ui.label(RichText::new(progress).size(12.0).color(theme::accent()));
                         if icons::icon_button(ui, Icon::Close, "Stop the backup").clicked() {
                             self.backup.cancel();
                         }
@@ -1295,7 +1357,7 @@ impl App {
                     }
                     if let Some(progress) = self.takeout.progress() {
                         ui.label(theme::muted("·"));
-                        ui.label(RichText::new(progress).size(12.0).color(theme::ACCENT));
+                        ui.label(RichText::new(progress).size(12.0).color(theme::accent()));
                         if icons::icon_button(ui, Icon::Close, "Stop the import").clicked() {
                             self.takeout.cancel();
                         }
@@ -1303,10 +1365,17 @@ impl App {
                     if let Some(r) = &self.exporting {
                         let (at, total) = r.progress();
                         ui.label(theme::muted("·"));
-                        ui.label(RichText::new(format!("Exporting {at} of {total}…")).size(12.0).color(theme::ACCENT));
+                        ui.label(RichText::new(format!("Exporting {at} of {total}…")).size(12.0).color(theme::accent()));
                         if icons::icon_button(ui, Icon::Close, "Stop exporting").clicked() {
                             r.cancel();
                         }
+                    } else if self.rename_latest && self.renamed.as_ref().is_some_and(|(_, at)| at.elapsed().as_secs() < 20) {
+                        ui.label(theme::muted("·"));
+                        ui.label(RichText::new(&self.note).size(12.0));
+                        if icons::button(ui, Some(Icon::Undo), "Undo rename", icons::Kind::Ghost).on_hover_text("Old names back (Ctrl+Z)").clicked() {
+                            self.undo_rename();
+                        }
+                        ui.ctx().request_repaint_after(std::time::Duration::from_secs(20));
                     } else if let Some((batch, _)) = self.undo.as_ref().filter(|(_, at)| at.elapsed().as_secs() < 20) {
                         let n = batch.len();
                         let undoable = batch.iter().all(|(_, t, _)| t.can_undo());
@@ -1359,7 +1428,7 @@ impl App {
                             if icons::icon_button(ui, Icon::Star, "Star or unstar (S)").clicked() {
                                 self.star_many(&ids);
                             }
-                            ui.label(RichText::new(format!("{n} selected")).size(12.5).color(theme::ACCENT));
+                            ui.label(RichText::new(format!("{n} selected")).size(12.5).color(theme::accent()));
                         } else {
                             if icons::icon_button(ui, Icon::SelectAll, "Select all (Ctrl+A)").clicked() {
                                 self.select_all();
@@ -1390,7 +1459,7 @@ impl App {
             infos: &mut self.infos,
             frame: self.frame,
             trashing: self.trashing.is_some(),
-            modal: self.confirm_trash.is_some() || self.show_about || self.show_folders || self.backup.open || self.takeout.open,
+            modal: self.confirm_trash.is_some() || self.show_about || self.show_settings || self.show_folders || self.backup.open || self.takeout.open,
         };
         match self.dupes.show(ui, shared, &dupes_ui::Choices { folder, selection }) {
             dupes_ui::Action::None => {}
@@ -1404,7 +1473,7 @@ impl App {
         egui::Panel::left("folders")
             .default_size(236.0)
             .min_size(170.0)
-            .frame(Frame::new().fill(theme::PANEL).inner_margin(Margin { left: 8, right: 8, top: 12, bottom: 8 }))
+            .frame(Frame::new().fill(theme::panel()).inner_margin(Margin { left: 8, right: 8, top: 12, bottom: 8 }))
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 2.0;
                 let stars = self.photos.iter().filter(|p| p.star).count();
@@ -1419,6 +1488,7 @@ impl App {
                 ui.add_space(theme::S3);
                 egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                     self.album_list(ui);
+                    self.smart_list(ui);
                     ui.add_space(theme::S3);
                     self.tag_list(ui);
                     ui.add_space(theme::S3);
@@ -1451,6 +1521,7 @@ impl App {
                             self.to_top = false;
                             self.album = None;
                             self.marks.view = None;
+                            self.smart = None;
                             self.by_folder = true;
                             self.lib.set_setting("by_folder", "1");
                             self.rebuild_groups();
@@ -1465,7 +1536,7 @@ impl App {
                         let rect = Rect::from_min_size(pos2(r.left(), top + y), vec2(r.width(), h));
                         ui.painter().set(
                             pill,
-                            egui::Shape::rect_filled(rect, theme::RADIUS, theme::ACCENT.gamma_multiply(0.16)),
+                            egui::Shape::rect_filled(rect, theme::RADIUS, theme::accent().gamma_multiply(0.16)),
                         );
                     }
                 });
@@ -1479,7 +1550,7 @@ impl App {
         egui::Panel::right("info")
             .default_size(260.0)
             .min_size(220.0)
-            .frame(Frame::new().fill(theme::PANEL).inner_margin(Margin { left: 16, right: 8, top: 8, bottom: 12 }))
+            .frame(Frame::new().fill(theme::panel()).inner_margin(Margin { left: 16, right: 8, top: 8, bottom: 12 }))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("Info").size(16.0).strong());
@@ -1595,7 +1666,7 @@ impl App {
         if (pinch - 1.0).abs() > 1e-4 && ctx.memory(|m| m.focused().is_none()) {
             self.cell = (self.cell * pinch).clamp(110.0, 300.0);
         }
-        egui::CentralPanel::default().frame(Frame::new().fill(theme::BG)).show(ui, |ui| {
+        egui::CentralPanel::default().frame(Frame::new().fill(theme::bg())).show(ui, |ui| {
             if self.groups.is_empty() {
                 self.visible_months = None;
                 ui.add_space((ui.available_height() * 0.3).max(theme::S4));
@@ -1610,7 +1681,15 @@ impl App {
                         }
                     });
                 } else if in_album && self.album_ids.is_empty() {
-                    icons::empty_state(ui, Icon::Album, "This album is empty", "Drag photos onto it in the sidebar, or right-click photos → Add to album");
+                    icons::empty_state(ui, Icon::Album, "This album is empty", "Drag photos onto it in the sidebar, or right-click photos and choose Add to album");
+                    ui.add_space(theme::S3);
+                    ui.vertical_centered(|ui| {
+                        if icons::icon_text_button(ui, Icon::Photos, "Show all photos").clicked() {
+                            self.show_view(None, false);
+                        }
+                    });
+                } else if self.smart.is_some() && self.search.is_empty() {
+                    icons::empty_state(ui, Icon::Funnel, "No photos match this smart album", "Right-click it in the sidebar and choose Edit search.");
                     ui.add_space(theme::S3);
                     ui.vertical_centered(|ui| {
                         if icons::icon_text_button(ui, Icon::Photos, "Show all photos").clicked() {
@@ -1733,21 +1812,21 @@ impl App {
                     let (title_color, title_lift) = match arrive_t {
                         Some(t) => {
                             let a = ease_out((t / 0.6).min(1.0));
-                            (theme::ACCENT.lerp_to_gamma(theme::TEXT, a), (1.0 - a) * 8.0)
+                            (theme::accent().lerp_to_gamma(theme::text(), a), (1.0 - a) * 8.0)
                         }
-                        None => (theme::TEXT, 0.0),
+                        None => (theme::text(), 0.0),
                     };
                     if let Some(day) = g.day {
                         if day.first_of_month {
                             let month = app_timeline::month_label(day.month);
-                            painter.text(head + vec2(0.0, 26.0), Align2::LEFT_CENTER, month, FontId::proportional(22.0), theme::TEXT);
+                            painter.text(head + vec2(0.0, 26.0), Align2::LEFT_CENTER, month, FontId::proportional(22.0), theme::text());
                         }
                         let at = pos2(head.x, origin.y + rows.body[gi] - 14.0);
-                        painter.text(at, Align2::LEFT_CENTER, &g.name, FontId::proportional(13.5), theme::MUTED);
+                        painter.text(at, Align2::LEFT_CENTER, &g.name, FontId::proportional(13.5), theme::muted_color());
                     } else {
                         painter.text(head + vec2(0.0, 16.0 + title_lift), Align2::LEFT_CENTER, &g.name, FontId::proportional(18.0), title_color);
                         let sub = format!("{}  ·  {}", pretty_date(&g.newest), photos_word(g.items.len()));
-                        painter.text(head + vec2(0.0, 37.0), Align2::LEFT_CENTER, sub, FontId::proportional(12.0), theme::MUTED);
+                        painter.text(head + vec2(0.0, 37.0), Align2::LEFT_CENTER, sub, FontId::proportional(12.0), theme::muted_color());
                     }
 
                     for k in rows.items(gi, view.min.y, view.max.y) {
@@ -1759,7 +1838,7 @@ impl App {
                         let resp = ui.interact(rect, ui.scope_id().with(("thumb", p.id)), Sense::click_and_drag());
                         let hover = ctx.animate_bool_with_time(resp.id.with("hover"), resp.hovered(), 0.16);
                         if hover > 0.0 {
-                            painter.rect_filled(rect, theme::RADIUS, theme::HOVER.gamma_multiply(hover));
+                            painter.rect_filled(rect, theme::RADIUS, theme::hover().gamma_multiply(hover));
                         }
                         over_photo |= resp.hovered();
                         let mut img_rect = rect.shrink(6.0);
@@ -1773,13 +1852,13 @@ impl App {
                             let shown = img_rect.translate(vec2(0.0, (1.0 - rise) * 14.0)).shrink(img_rect.width() * (1.0 - rise) * 0.017);
                             painter.image(tex.id(), shown, full, Color32::WHITE.gamma_multiply(rise));
                         } else if self.failed.contains(&p.id) {
-                            painter.rect_filled(img_rect, theme::RADIUS_SM, theme::CARD);
+                            painter.rect_filled(img_rect, theme::RADIUS_SM, theme::card());
                             let heic = formats::kind(&p.path) == formats::Kind::Heic;
                             let (icon, label) = if heic { (Icon::Photo, "HEIC") } else { (Icon::Warning, "Can't open") };
-                            icons::paint(&painter, Rect::from_center_size(img_rect.center() - vec2(0.0, 9.0), vec2(20.0, 20.0)), icon, theme::MUTED);
-                            painter.text(img_rect.center() + vec2(0.0, 14.0), Align2::CENTER_CENTER, label, FontId::proportional(11.5), theme::MUTED);
+                            icons::paint(&painter, Rect::from_center_size(img_rect.center() - vec2(0.0, 9.0), vec2(20.0, 20.0)), icon, theme::muted_color());
+                            painter.text(img_rect.center() + vec2(0.0, 14.0), Align2::CENTER_CENTER, label, FontId::proportional(11.5), theme::muted_color());
                         } else {
-                            painter.rect_filled(img_rect, theme::RADIUS_SM, theme::CARD);
+                            painter.rect_filled(img_rect, theme::RADIUS_SM, theme::card());
                             let asked = self.pending.get(&p.id).is_some_and(|t| now.duration_since(*t) < Duration::from_secs(4));
                             if !asked {
                                 self.pending.insert(p.id, now);
@@ -1788,14 +1867,14 @@ impl App {
                         }
                         let picked = self.picked.contains(&p.id);
                         if picked {
-                            painter.rect_filled(rect, theme::RADIUS, theme::ACCENT.gamma_multiply(0.16));
+                            painter.rect_filled(rect, theme::RADIUS, theme::accent().gamma_multiply(0.16));
                             let width = if self.selected == Some(p.id) { 2.5 } else { 1.5 };
-                            painter.rect_stroke(img_rect.expand(3.0), 5.0, Stroke::new(width, theme::ACCENT), StrokeKind::Outside);
+                            painter.rect_stroke(img_rect.expand(3.0), 5.0, Stroke::new(width, theme::accent()), StrokeKind::Outside);
                         }
                         if p.star {
                             let c = img_rect.right_bottom() - vec2(13.0, 13.0);
                             painter.circle_filled(c, 10.0, Color32::from_black_alpha(150));
-                            icons::paint_star(&painter, c, 6.0, theme::ACCENT);
+                            icons::paint_star(&painter, c, 6.0, theme::ACCENT_ON_DARK);
                         }
                         let pointer = resp.hover_pos().filter(|_| self.band.is_none());
                         app_tags::badges(&painter, img_rect, p, pointer);
@@ -1827,6 +1906,9 @@ impl App {
                             let star_icon = if star && !many { Icon::StarFilled } else { Icon::Star };
                             if icons::menu_item(ui, Some(star_icon), &star_text, "S").clicked() {
                                 menu = Some(Menu::Star);
+                            }
+                            if icons::menu_item(ui, Some(Icon::Rename), "Rename…", "F2").clicked() {
+                                menu = Some(Menu::Rename);
                             }
                             app_tags::mark_menu(ui, (!many).then_some(marks), &mut menu);
                             app_albums::add_to_menu(ui, &self.albums, &mut menu);
@@ -1891,7 +1973,7 @@ impl App {
                         }
                         self.picked = picked;
                         let shown = boxed.translate(origin.to_vec2());
-                        painter.rect(shown, 3.0, theme::ACCENT.gamma_multiply(0.12), Stroke::new(1.0, theme::ACCENT), StrokeKind::Inside);
+                        painter.rect(shown, 3.0, theme::accent().gamma_multiply(0.12), Stroke::new(1.0, theme::accent()), StrokeKind::Inside);
                         // Keep scrolling while the pointer sits at the top or bottom edge.
                         let edge = if now.y < view.min.y + origin.y + 24.0 { -12.0 } else if now.y > view.max.y + origin.y - 24.0 { 12.0 } else { 0.0 };
                         if edge != 0.0 {
@@ -1977,6 +2059,7 @@ impl App {
             Some(Menu::RemoveFromAlbum) => self.remove_from_album(),
             Some(Menu::Open(id)) => opened = Some(id),
             Some(Menu::Star) => self.star_many(&self.targets()),
+            Some(Menu::Rename) => self.ask_rename(),
             Some(Menu::Rotate(q)) => self.rotate_many(&self.targets(), q),
             Some(Menu::Export) => self.export_many(&ctx, &self.targets()),
             Some(Menu::ShowFolder(id)) => {
@@ -1996,7 +2079,7 @@ impl App {
             None => {}
         }
         let typing = ctx.memory(|m| m.focused().is_some());
-        let dialog = self.confirm_trash.is_some() || self.export_dialog.is_some() || self.confirm_delete_album.is_some() || self.marks.confirm_delete.is_some();
+        let dialog = self.confirm_trash.is_some() || self.export_dialog.is_some() || self.confirm_delete_album.is_some() || self.marks.confirm_delete.is_some() || self.renaming.is_some() || self.show_settings;
         if !typing && !dialog {
             let (del, undo) = ctx.input(|i| {
                 let del = i.key_pressed(Key::Delete) || (i.key_pressed(Key::Backspace) && i.modifiers.command);
@@ -2029,6 +2112,9 @@ impl App {
             self.mark_keys(&ctx, &self.targets());
             if ctx.input(|i| i.key_pressed(Key::K) && i.modifiers.command) && !self.picked.is_empty() {
                 self.ask_for_tag();
+            }
+            if ctx.input(|i| i.key_pressed(Key::F2)) {
+                self.ask_rename();
             }
             if esc {
                 // Esc drops the selection first, then leaves the album or tag.
@@ -2078,8 +2164,8 @@ impl App {
                 });
                 ui.vertical_centered(|ui| {
                     let (r, _) = ui.allocate_exact_size(vec2(64.0, 64.0), Sense::hover());
-                    ui.painter().circle_filled(r.center(), 32.0, theme::ACCENT.gamma_multiply(0.14));
-                    icons::paint(ui.painter(), Rect::from_center_size(r.center(), vec2(30.0, 30.0)), Icon::Photos, theme::ACCENT);
+                    ui.painter().circle_filled(r.center(), 32.0, theme::accent().gamma_multiply(0.14));
+                    icons::paint(ui.painter(), Rect::from_center_size(r.center(), vec2(30.0, 30.0)), Icon::Photos, theme::accent());
                     ui.add_space(theme::S2);
                     ui.label(RichText::new("Photoloft").size(22.0).strong());
                     ui.label(theme::muted(format!("Version {}", env!("CARGO_PKG_VERSION"))));
@@ -2095,6 +2181,8 @@ impl App {
                         open_link("https://buymeacoffee.com/njmsaikat");
                     }
                     ui.add_space(theme::S3);
+                    self.update_toggle(ui);
+                    ui.add_space(theme::S2);
                     ui.label(theme::muted("Not affiliated with Google."));
                 });
             });
@@ -2123,7 +2211,7 @@ impl App {
                 ui.set_width(480.0);
                 ui.horizontal(|ui| {
                     let (r, _) = ui.allocate_exact_size(vec2(22.0, icons::HIT), Sense::hover());
-                    icons::paint(ui.painter(), Rect::from_center_size(r.center(), vec2(20.0, 20.0)), Icon::Folder, theme::ACCENT);
+                    icons::paint(ui.painter(), Rect::from_center_size(r.center(), vec2(20.0, 20.0)), Icon::Folder, theme::accent());
                     ui.label(RichText::new("Folders Photoloft watches").size(18.0).strong());
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if icons::icon_button(ui, Icon::Close, "Close (Esc)").clicked() {
@@ -2139,10 +2227,10 @@ impl App {
                     ui.label(theme::muted("No folders yet. Add one below."));
                 }
                 for root in roots {
-                    Frame::new().fill(theme::CARD).corner_radius(theme::RADIUS).inner_margin(Margin { left: 12, right: 4, top: 4, bottom: 4 }).show(ui, |ui| {
+                    Frame::new().fill(theme::card()).corner_radius(theme::RADIUS).inner_margin(Margin { left: 12, right: 4, top: 4, bottom: 4 }).show(ui, |ui| {
                         ui.horizontal(|ui| {
                             let (r, _) = ui.allocate_exact_size(vec2(16.0, icons::HIT), Sense::hover());
-                            icons::paint(ui.painter(), Rect::from_center_size(r.center(), vec2(15.0, 15.0)), Icon::Folder, theme::MUTED);
+                            icons::paint(ui.painter(), Rect::from_center_size(r.center(), vec2(15.0, 15.0)), Icon::Folder, theme::muted_color());
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 if icons::icon_button(ui, Icon::Close, "Stop watching this folder (files are not touched)").clicked() {
                                     remove = Some(root.clone());
@@ -2203,6 +2291,7 @@ impl eframe::App for App {
         }
         let ready = self.scan_rx.is_none() && self.shot.is_none();
         self.backup.auto(ctx, &self.lib, &self.photos, ready);
+        self.poll_update(ctx);
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
@@ -2212,11 +2301,13 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.frame += 1;
+        self.apply_theme(ui);
         self.poll(&ctx);
         self.keep_caption();
         // Waits while the viewer is open, so rating there never loses your place.
         if self.viewer.is_none() && self.compare.is_none() && std::mem::take(&mut self.marks.stale) {
-            self.groups_dirty |= !self.search.trim().is_empty() || self.starred_only || self.marks.view.is_some();
+            self.groups_dirty |= !self.search.trim().is_empty() || self.starred_only || self.marks.view.is_some() || self.smart.is_some();
+            self.count_smarts();
         }
         // "Today" moves on at midnight.
         self.groups_dirty |= self.timeline && self.today != app_timeline::today();
@@ -2243,15 +2334,18 @@ impl eframe::App for App {
             self.status_bar(ui);
             self.folder_list(ui);
             self.info_panel(ui);
+            self.update_bar(ui);
             self.grid(ui);
         }
         self.folders_window(&ctx);
         self.export_window(&ctx);
         self.backup.window(&ctx, &self.lib, &self.photos);
         self.takeout.window(&ctx, &self.lib);
+        self.settings_window(&ctx);
         self.about_window(&ctx);
         self.confirm_trash_window(&ctx);
         self.delete_album_window(&ctx);
+        self.rename_window(&ctx);
         self.delete_tag_window(&ctx);
         app_albums::drag_badge(&ctx);
         if !(self.over_photo && self.viewer.is_none()) {
@@ -2273,10 +2367,24 @@ impl App {
             }
             return;
         }
+        if self.scan_rx.is_none() && self.frame > 10 {
+            if let Some(which) = self.shot_dialog.take() {
+                let take = if which == "compare" { 3 } else { 6 };
+                self.picked = self.order.iter().take(take).copied().collect();
+                match which.as_str() {
+                    "settings" => self.show_settings = true,
+                    "rename" => self.ask_rename(),
+                    "compare" => self.start_compare(),
+                    _ => {}
+                }
+                self.shot_after = self.frame + 40; // let the window finish fading in
+                return;
+            }
+        }
         let settled = self.scan_rx.is_none()
             && (self.pending.is_empty() || self.frame > 900)
             && self.viewer.as_ref().is_none_or(Viewer::settled);
-        if self.shot_sent || self.frame < 20 || !settled {
+        if self.shot_sent || self.frame < 20.max(self.shot_after) || !settled {
             return;
         }
         self.shot_sent = true;
@@ -2312,7 +2420,7 @@ fn open_link(url: &str) {
 /// A small upper-case group title in the sidebar.
 fn side_heading(ui: &mut egui::Ui, text: &str) {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::hover());
-    ui.painter().text(pos2(rect.left() + 10.0, rect.center().y), Align2::LEFT_CENTER, text.to_uppercase(), FontId::proportional(11.0), theme::MUTED);
+    ui.painter().text(pos2(rect.left() + 10.0, rect.center().y), Align2::LEFT_CENTER, text.to_uppercase(), FontId::proportional(11.0), theme::muted_color());
 }
 
 /// A sidebar row: icon, name (cut short with "…" if long), count on the right.
@@ -2326,14 +2434,14 @@ fn side_row(ui: &mut egui::Ui, icon: Icon, name: &str, count: usize, lit: bool, 
     let t = ui.ctx().animate_bool_with_time(resp.id.with("hover"), resp.hovered(), 0.16);
     let p = ui.painter();
     if lit && fill {
-        p.rect_filled(rect, theme::RADIUS, theme::ACCENT.gamma_multiply(0.16));
+        p.rect_filled(rect, theme::RADIUS, theme::accent().gamma_multiply(0.16));
     } else if t > 0.0 {
-        p.rect_filled(rect, theme::RADIUS, theme::HOVER.gamma_multiply(t));
+        p.rect_filled(rect, theme::RADIUS, theme::hover().gamma_multiply(t));
     }
     if resp.has_focus() {
-        p.rect_stroke(rect, theme::RADIUS, Stroke::new(1.5, theme::ACCENT), StrokeKind::Inside);
+        p.rect_stroke(rect, theme::RADIUS, Stroke::new(1.5, theme::accent()), StrokeKind::Inside);
     }
-    let (fg, icon_c, count_c) = if lit { (Color32::WHITE, theme::ACCENT, theme::ACCENT) } else { (theme::TEXT, theme::MUTED, theme::MUTED) };
+    let (fg, icon_c, count_c) = if lit { (theme::strong(), theme::accent(), theme::accent()) } else { (theme::text(), theme::muted_color(), theme::muted_color()) };
     icons::paint(p, Rect::from_min_size(pos2(rect.left() + 10.0, rect.center().y - 7.5), vec2(15.0, 15.0)), icon, icon_c);
     let count_g = p.layout_no_wrap(count.to_string(), FontId::proportional(12.0), count_c);
     let count_w = count_g.size().x;
@@ -2355,6 +2463,7 @@ type Undoable = (Photo, trash::Trashed, Vec<Membership>);
 enum Menu {
     Open(i64),
     Star,
+    Rename,
     Rotate(u8),
     Export,
     ShowFolder(i64),

@@ -789,11 +789,11 @@ impl Backup {
                 ui.label(theme::section("Destination"));
                 ui.add_enabled_ui(self.running.is_none(), |ui| self.destination(ui));
                 match here {
-                    Place::Empty => note(ui, Icon::Drive, "Choose a drive, or type or paste a folder.", theme::MUTED),
-                    Place::NotFull => note(ui, Icon::Warning, "Type the full path of a folder.", theme::ACCENT),
-                    Place::Missing => note(ui, Icon::Warning, "This drive isn't connected (or the folder doesn't exist). Plug it in or choose another.", theme::ACCENT),
-                    Place::Inside => note(ui, Icon::Warning, "This folder is part of your library, so it would back up into itself. Choose another place.", theme::ACCENT),
-                    Place::Ready => note(ui, Icon::FolderOpen, &format!("Saved in a folder called \"{FOLDER}\"."), theme::MUTED),
+                    Place::Empty => note(ui, Icon::Drive, "Choose a drive, or type or paste a folder.", theme::muted_color()),
+                    Place::NotFull => note(ui, Icon::Warning, "Type the full path of a folder.", theme::accent()),
+                    Place::Missing => note(ui, Icon::Warning, "This drive isn't connected (or the folder doesn't exist). Plug it in or choose another.", theme::accent()),
+                    Place::Inside => note(ui, Icon::Warning, "This folder is part of your library, so it would back up into itself. Choose another place.", theme::accent()),
+                    Place::Ready => note(ui, Icon::FolderOpen, &format!("Saved in a folder called \"{FOLDER}\"."), theme::muted_color()),
                 }
 
                 ui.add_space(theme::S2);
@@ -802,12 +802,12 @@ impl Backup {
                     Some(l) => format!("Last backup: {} · {}", ago(now().saturating_sub(l.time)), plural(l.photos, "photo")),
                     None => "Never backed up".to_string(),
                 };
-                note(ui, Icon::Clock, &last, theme::TEXT);
+                note(ui, Icon::Clock, &last, theme::text());
                 if let Some(progress) = self.progress() {
                     let fraction = self.running.as_ref().map_or(0.0, |r| r.done.load(Ordering::Relaxed) as f32 / r.total.max(1) as f32);
                     ui.add(egui::ProgressBar::new(fraction).desired_height(8.0).corner_radius(4).fill(theme::ACCENT_DEEP));
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new(progress).color(theme::ACCENT));
+                        ui.label(RichText::new(progress).color(theme::accent()));
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if icons::button(ui, Some(Icon::Close), "Cancel", Kind::Secondary).clicked() {
                                 self.cancel();
@@ -815,7 +815,7 @@ impl Backup {
                         });
                     });
                 } else if !self.result.is_empty() {
-                    ui.add(Label::new(RichText::new(&self.result).color(theme::ACCENT)).wrap());
+                    ui.add(Label::new(RichText::new(&self.result).color(theme::accent())).wrap());
                 }
 
                 ui.add_space(theme::S2);

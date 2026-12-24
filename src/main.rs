@@ -19,14 +19,17 @@ mod loupe;
 mod paths;
 mod picasa;
 mod raw;
+mod rename;
 mod search;
 mod slideshow;
+mod smart;
 mod tags;
 mod takeout;
 mod takeout_ui;
 mod theme;
 mod thumbs;
 mod trash;
+mod update;
 mod viewer;
 mod zip;
 
@@ -43,7 +46,7 @@ const SIGNATURE: &str = r#"
        \   ^   /      (the sloth sorted 10,000 photos. it took a nap after each one.)
         '-...-'
        /|     |\
-  Built by Saikat · https://saikatroy.netlify.app/ · https://buymeacoffee.com/njmsaikat · https://github.com/saikatnjm
+  https://github.com/saikatnjm/photoloft · https://buymeacoffee.com/njmsaikat
 "#;
 
 /// The petal loft logo for the title bar, taskbar and dock (6 KB, built into the binary).

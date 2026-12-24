@@ -57,6 +57,8 @@ pub enum Icon {
     Timeline,
     Compare,
     Loupe,
+    Funnel,
+    Rename,
 }
 
 /// Draws `icon` centred in `rect` (it uses the largest square that fits) in `color`.
@@ -374,6 +376,16 @@ impl<'a> Pen<'a> {
                 self.rect(2.8, 2.2, 13.2, 13.8, 2.0);
                 self.line(&[(7.6, 2.4), (7.6, 8.0), (9.3, 6.6), (11.0, 8.0), (11.0, 2.4)]);
             }
+            Icon::Funnel => {
+                // A saved search: what gets through the filter.
+                self.closed(&[(2.2, 3.0), (13.8, 3.0), (9.6, 8.2), (9.6, 13.4), (6.4, 11.6), (6.4, 8.2)]);
+            }
+            Icon::Rename => {
+                // A name box with the text cursor in it.
+                self.rect(1.8, 4.4, 14.2, 11.6, 2.0);
+                self.line(&[(10.0, 2.4), (10.0, 13.6)]);
+                self.line(&[(4.4, 8.0), (7.4, 8.0)]);
+            }
             Icon::Tag => {
                 // A luggage label with its hole.
                 self.closed(&[(2.4, 2.4), (8.0, 2.4), (13.8, 8.2), (8.2, 13.8), (2.4, 8.0)]);
@@ -448,27 +460,27 @@ fn look(ui: &Ui, resp: &Response, kind: Kind) -> Look {
     let t = hover_t(ui, resp);
     let pressed = resp.is_pointer_button_down_on();
     let enabled = ui.is_enabled();
-    let text = ui.visuals().override_text_color.unwrap_or(theme::TEXT);
+    let text = ui.visuals().override_text_color.unwrap_or(theme::text());
     let mut l = match kind {
         Kind::Ghost => Look {
-            bg: Color32::TRANSPARENT.lerp_to_gamma(theme::HOVER, t),
+            bg: Color32::TRANSPARENT.lerp_to_gamma(theme::hover(), t),
             fg: text.gamma_multiply(0.82).lerp_to_gamma(text, t),
         },
-        Kind::Secondary => Look { bg: theme::CARD.lerp_to_gamma(theme::HOVER, t), fg: text },
-        Kind::Toggled => Look { bg: theme::ACCENT.gamma_multiply(0.16 + 0.08 * t), fg: theme::ACCENT },
+        Kind::Secondary => Look { bg: theme::card().lerp_to_gamma(theme::hover(), t), fg: text },
+        Kind::Toggled => Look { bg: theme::accent().gamma_multiply(0.16 + 0.08 * t), fg: theme::accent() },
         Kind::Primary => Look { bg: theme::ACCENT_DEEP.lerp_to_gamma(theme::ACCENT_HOVER, t), fg: Color32::WHITE },
     };
     if pressed && enabled {
         l.bg = match kind {
             Kind::Primary => theme::ACCENT_PRESS,
-            Kind::Toggled => theme::ACCENT.gamma_multiply(0.30),
-            _ => theme::PRESS,
+            Kind::Toggled => theme::accent().gamma_multiply(0.30),
+            _ => theme::press(),
         };
     }
     if !enabled {
-        l.fg = theme::MUTED.gamma_multiply(0.55);
+        l.fg = theme::muted_color().gamma_multiply(0.55);
         if kind != Kind::Ghost {
-            l.bg = theme::CARD.gamma_multiply(0.6);
+            l.bg = theme::card().gamma_multiply(0.6);
         }
     }
     l
@@ -477,7 +489,7 @@ fn look(ui: &Ui, resp: &Response, kind: Kind) -> Look {
 /// The keyboard-focus ring every control draws.
 fn focus_ring(ui: &Ui, resp: &Response, rect: Rect, radius: u8) {
     if resp.has_focus() {
-        ui.painter().rect_stroke(rect.expand(1.5), radius + 2, Stroke::new(1.5, theme::ACCENT), StrokeKind::Outside);
+        ui.painter().rect_stroke(rect.expand(1.5), radius + 2, Stroke::new(1.5, theme::accent()), StrokeKind::Outside);
     }
 }
 
@@ -588,21 +600,21 @@ fn menu_row(ui: &mut Ui, icon: Option<Icon>, text: &str, shortcut: &str, danger:
             p.rect_filled(rect, theme::RADIUS_SM, theme::ACCENT_DEEP);
         }
         let fg = if !enabled {
-            theme::MUTED.gamma_multiply(0.55)
+            theme::muted_color().gamma_multiply(0.55)
         } else if hot {
             Color32::WHITE
         } else if danger {
-            theme::ACCENT
+            theme::accent()
         } else {
-            theme::TEXT
+            theme::text()
         };
         if let Some(icon) = icon {
             let r = Rect::from_min_size(pos2(rect.left() + 8.0, rect.center().y - 7.5), Vec2::splat(15.0));
-            paint(p, r, icon, if hot || danger || !enabled { fg } else { theme::TEXT.gamma_multiply(0.85) });
+            paint(p, r, icon, if hot || danger || !enabled { fg } else { theme::text().gamma_multiply(0.85) });
         }
         p.text(pos2(rect.left() + 32.0, rect.center().y), Align2::LEFT_CENTER, text, font, fg);
         if !shortcut.is_empty() {
-            let c = if hot { Color32::WHITE.gamma_multiply(0.8) } else { theme::MUTED };
+            let c = if hot { Color32::WHITE.gamma_multiply(0.8) } else { theme::muted_color() };
             p.text(pos2(rect.right() - 10.0, rect.center().y), Align2::RIGHT_CENTER, shortcut, FontId::proportional(12.0), c);
         }
     }
@@ -612,7 +624,7 @@ fn menu_row(ui: &mut Ui, icon: Option<Icon>, text: &str, shortcut: &str, danger:
 /// A thin divider between groups in a menu.
 pub fn menu_separator(ui: &mut Ui) {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 9.0), Sense::hover());
-    ui.painter().hline(rect.x_range().shrink(8.0), rect.center().y, Stroke::new(1.0, theme::HOVER));
+    ui.painter().hline(rect.x_range().shrink(8.0), rect.center().y, Stroke::new(1.0, theme::hover()));
 }
 
 /// A small upper-case heading inside a menu.
@@ -623,14 +635,14 @@ pub fn menu_heading(ui: &mut Ui, text: &str) {
         Align2::LEFT_CENTER,
         text,
         FontId::proportional(11.0),
-        theme::MUTED,
+        theme::muted_color(),
     );
 }
 
 /// A thin vertical divider between groups of toolbar buttons.
 pub fn toolbar_separator(ui: &mut Ui) {
     let (rect, _) = ui.allocate_exact_size(vec2(9.0, 20.0), Sense::hover());
-    ui.painter().vline(rect.center().x, rect.y_range(), Stroke::new(1.0, theme::HOVER));
+    ui.painter().vline(rect.center().x, rect.y_range(), Stroke::new(1.0, theme::hover()));
 }
 
 /// A friendly empty / error state: a large soft icon, a title, a line of help.
@@ -638,10 +650,10 @@ pub fn toolbar_separator(ui: &mut Ui) {
 pub fn empty_state(ui: &mut Ui, icon: Icon, title: &str, help: &str) {
     ui.vertical_centered(|ui| {
         let (rect, _) = ui.allocate_exact_size(vec2(64.0, 64.0), Sense::hover());
-        ui.painter().circle_filled(rect.center(), 32.0, theme::CARD);
-        paint(ui.painter(), Rect::from_center_size(rect.center(), Vec2::splat(28.0)), icon, theme::MUTED);
+        ui.painter().circle_filled(rect.center(), 32.0, theme::card());
+        paint(ui.painter(), Rect::from_center_size(rect.center(), Vec2::splat(28.0)), icon, theme::muted_color());
         ui.add_space(16.0);
-        ui.label(egui::RichText::new(title).size(17.0).color(theme::TEXT));
+        ui.label(egui::RichText::new(title).size(17.0).color(theme::text()));
         if !help.is_empty() {
             ui.add_space(4.0);
             ui.label(theme::muted(help).size(13.0));

@@ -11,6 +11,12 @@
 - **Timeline view**: photos by day and month, with a scrubber to jump through the years.
 - **Compare** 2–4 photos side by side (C) with synced zoom; rate, label or trash the one you're looking at.
 - **Loupe**: hold Z (or the middle mouse button) in the viewer for a 100% magnifier.
+- **Smart albums**: save a search ("rating:>=4 tag:family year:2019") as an album that keeps itself up to date.
+- **Batch rename** (F2): patterns with {date}, {time}, {n:3}, {name} and {folder}, a live preview, sidecars renamed too, never replaces an existing file, Undo. Stars, tags and albums stay.
+- **Settings** (Ctrl+,): System / Light / Dark theme, thumbnail size, start view, Trash confirmation.
+- **Light theme**. "System" follows the desktop's light/dark style, also on GNOME.
+- **Update check**: once a day at most, a quiet "Update now" bar when a new version is out; switch it off in Settings or About (then no network use at all).
+- Site: the download button picks your system; new install page and one-line installers for Linux, macOS and Windows.
 
 ### Fixed
 - A renamed or moved photo keeps its stars, edits, albums and tags.
@@ -24,6 +30,7 @@
 - Exports report a full disk instead of leaving a cut-off file; a broken link in the export folder no longer hangs the export.
 - Google Photos import: a damaged zip stops the import before anything is copied; Pixel motion videos get the right date.
 - Double-click in the viewer toggles fit / 100% (it closed the viewer).
+- Arrows in tooltips and hints showed as empty boxes (the fonts have no arrow glyphs).
 - Idle CPU: no more busy repaints from the slideshow, huge windows, or holding an arrow key.
 
 ## [0.2.0] - 2026-12-24

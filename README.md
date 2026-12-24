@@ -34,7 +34,22 @@ Formats: JPEG, PNG, WebP, GIF, BMP, TIFF.
 
 ## Download
 
-Get the newest version from [Releases](https://github.com/saikatnjm/photoloft/releases/latest):
+One line. Linux and macOS:
+
+```bash
+curl -fsSL https://photoloft.pages.dev/install.sh | sh
+```
+
+Windows (PowerShell):
+
+```powershell
+irm https://photoloft.pages.dev/install.ps1 | iex
+```
+
+Set `PHOTOLOFT_VERSION` (for example `v0.1.0`) to install one release. Full steps, checksums and
+uninstall: [photoloft.pages.dev/install.html](https://photoloft.pages.dev/install.html).
+
+Or get the files from [Releases](https://github.com/saikatnjm/photoloft/releases/latest):
 
 - **Windows:** `photoloft-windows-x86_64.zip`. Unzip and run `photoloft.exe`. Windows may warn that it doesn't know the app: choose *More info* → *Run anyway*.
 - **macOS:** `photoloft-macos-universal.zip` (Apple Silicon and Intel). Unzip, move *Photoloft* to Applications, then right-click it → *Open* the first time (the app isn't notarized yet).
