@@ -47,6 +47,7 @@ pub fn trash(path: &Path) -> Result<Trashed, String> {
 }
 
 /// `name.jpg`, then `name 2.jpg`, `name 3.jpg`… until `taken` says no.
+#[cfg_attr(windows, allow(dead_code))] // Windows names the copy itself
 fn free_name(name: &str, taken: impl Fn(&str) -> bool) -> String {
     if !taken(name) {
         return name.to_string();
