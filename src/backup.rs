@@ -273,7 +273,9 @@ fn save_library(db: &Path, dir: &Path) -> Result<(), rusqlite::Error> {
     conn.execute_batch(&format!("PRAGMA busy_timeout=3000; VACUUM INTO '{quoted}'"))?;
     let io = |e: io::Error| rusqlite::Error::ToSqlConversionFailure(Box::new(e));
     // On the disk for real before it replaces anything, so pulling the drive can't leave a broken copy.
-    File::open(&part).and_then(|f| f.sync_all()).map_err(io)?;
+    // (Opened for writing: Windows refuses to flush a file opened only for reading.)
+    drop(conn);
+    fs::OpenOptions::new().write(true).open(&part).and_then(|f| f.sync_all()).map_err(io)?;
     // The one before is kept: a fresh install or a second computer never wipes the only copy of
     // your stars and edits.
     let current = dir.join(LIBRARY);
