@@ -1,15 +1,16 @@
 //! The Duplicates screen: start, progress, and the groups found. Nothing is deleted here; the app's
 //! own Move to Trash (with its confirmation and Undo) does that.
-use crate::dupes::{self, Group, Kind, Report};
+use crate::dupes::{self, Group, Kind, Report, Stamp};
 use crate::icons::{self, Icon};
 use crate::info::{self, pretty_bytes, Info};
 use crate::library::{pretty_date, Photo};
-use crate::theme;
+use crate::{paths, theme};
 use crate::thumbs::{Job, Thumbs};
 use eframe::egui::{
     self, pos2, vec2, Align, Align2, Color32, FontId, Frame, Key, Layout, Margin, Rect, RichText, Sense,
     Stroke, StrokeKind, TextureHandle,
 };
+use rusqlite::{Connection, OpenFlags};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -76,6 +77,8 @@ struct Results {
     groups: Vec<Group>,
     sharpness: HashMap<i64, f32>,
     paths: HashMap<i64, PathBuf>,
+    /// The files as the scan saw them.
+    stamps: HashMap<i64, Stamp>,
     /// Ticked to go to the Trash.
     ticked: HashSet<i64>,
     /// Why some groups were left alone on the last Trash click.
@@ -106,6 +109,47 @@ fn suggested(groups: &[Group]) -> HashSet<i64> {
     ticked
 }
 
+/// What may really be trashed, and how many groups are left alone. `rows` holds each group's keeper
+/// and the photos still there; `unchanged` says a file is as the scan saw it. A group is only touched
+/// if something in it stays, and its keeper and every file going are unchanged.
+fn safe_to_trash(rows: &[(i64, &[i64])], ticked: &HashSet<i64>, unchanged: impl Fn(i64) -> bool) -> (Vec<i64>, usize) {
+    let (mut going, mut blocked, mut skipped) = (HashSet::new(), HashSet::new(), 0);
+    for &(keep, alive) in rows {
+        let (out, stay): (Vec<i64>, Vec<i64>) = alive.iter().partition(|id| ticked.contains(id));
+        if out.is_empty() {
+            continue;
+        }
+        let ok = !stay.is_empty()
+            && (ticked.contains(&keep) || unchanged(keep))
+            && stay.iter().any(|&id| unchanged(id))
+            && out.iter().all(|&id| unchanged(id));
+        if ok {
+            going.extend(out);
+        } else {
+            blocked.extend(alive.iter().copied());
+            skipped += 1;
+        }
+    }
+    let mut ids: Vec<i64> = going.difference(&blocked).copied().collect();
+    ids.sort_unstable();
+    (ids, skipped)
+}
+
+/// Ids of photos with a tag or in an album, read straight from the library index (read-only). Empty
+/// if it cannot be read: the keeper is then chosen without them.
+fn organised_ids(db: &Path) -> HashSet<i64> {
+    let mut ids = HashSet::new();
+    let Ok(conn) = Connection::open_with_flags(db, OpenFlags::SQLITE_OPEN_READ_ONLY) else { return ids };
+    let _ = conn.busy_timeout(Duration::from_secs(3));
+    for table in ["photo_tags", "album_photos"] {
+        let Ok(mut st) = conn.prepare(&format!("SELECT photo_id FROM {table}")) else { continue };
+        if let Ok(rows) = st.query_map([], |r| r.get::<_, i64>(0)) {
+            ids.extend(rows.flatten());
+        };
+    }
+    ids
+}
+
 /// `3412` as `3,412`.
 fn count(n: usize) -> String {
     let digits = n.to_string();
@@ -132,7 +176,8 @@ impl Dupes {
         let (c, d, t, ctx) = (cancel.clone(), done.clone(), total.clone(), ctx.clone());
         std::thread::spawn(move || {
             let repaint = ctx.clone();
-            let report = dupes::scan(photos, c, move |at, of| {
+            let organised = organised_ids(&paths::data_dir().join("library.sqlite3"));
+            let report = dupes::scan(photos, &organised, c, move |at, of| {
                 d.store(at, Ordering::Relaxed);
                 t.store(of, Ordering::Relaxed);
                 repaint.request_repaint();
@@ -151,7 +196,8 @@ impl Dupes {
             Ok(report) => {
                 let paths = self.running.take().map(|r| r.paths).unwrap_or_default();
                 let ticked = suggested(&report.groups);
-                self.results = Some(Results { groups: report.groups, sharpness: report.sharpness, paths, ticked, note: String::new() });
+                let Report { groups, sharpness, stamps } = report;
+                self.results = Some(Results { groups, sharpness, paths, stamps, ticked, note: String::new() });
             }
             Err(TryRecvError::Disconnected) => {
                 self.running = None;
@@ -376,24 +422,23 @@ impl Dupes {
                         })
                         .inner;
                     if trash.clicked() {
-                        // The photo each group keeps must still be there, unchanged since the scan:
-                        // never trash the "copies" of something that was deleted or edited meanwhile.
-                        let safe = |id: i64| {
+                        // Never trash the "copies" of something that was deleted, edited or
+                        // overwritten since the scan, nor a file that is no longer the one it saw.
+                        let unchanged = |id: i64| {
                             find(&r.paths, id).is_some_and(|p| {
-                                std::fs::metadata(&p.path).is_ok_and(|m| m.is_file() && m.len() as i64 == p.size)
+                                r.stamps.get(&id).is_some_and(|s| dupes::stamp(&p.path).as_ref() == Some(s))
                             })
                         };
-                        let unsafe_groups: Vec<&Vec<i64>> =
-                            rows.iter().map(|(_, alive)| alive).filter(|alive| !alive.iter().any(|&id| !r.ticked.contains(&id) && safe(id))).collect();
-                        let blocked: HashSet<i64> = unsafe_groups.iter().flat_map(|a| a.iter().copied()).collect();
-                        let mut ids: Vec<i64> = going.keys().copied().filter(|id| !blocked.contains(id)).collect();
-                        ids.sort_unstable();
-                        if !blocked.is_empty() {
-                            r.note = format!(
-                                "Skipped {}: the photo kept there changed or is gone. Search again to be sure.",
-                                plural(unsafe_groups.len(), "group")
-                            );
-                        }
+                        let groups: Vec<(i64, &[i64])> =
+                            rows.iter().map(|(gi, alive)| (r.groups[*gi].keep, alive.as_slice())).collect();
+                        let (ids, skipped) = safe_to_trash(&groups, &r.ticked, unchanged);
+                        r.note = match skipped {
+                            0 => String::new(),
+                            n => format!(
+                                "Skipped {}: a file there changed or is gone, or nothing would be kept. Search again to be sure.",
+                                plural(n, "group")
+                            ),
+                        };
                         if !ids.is_empty() {
                             action = Some(Action::Trash(ids));
                         }
@@ -569,5 +614,44 @@ mod tests {
         assert_eq!(suggested(&groups), HashSet::from([2]));
         assert_eq!(suggested(&groups[..1]), HashSet::from([2]));
         assert_eq!(count(1_234_567), "1,234,567");
+    }
+
+    #[test]
+    fn a_changed_file_stops_its_group_being_trashed() {
+        let dir = std::env::temp_dir().join(format!("photoloft-dupes-ui-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let paths: Vec<PathBuf> = (0..4).map(|i| dir.join(i.to_string())).collect();
+        for p in &paths {
+            std::fs::write(p, "same").unwrap();
+        }
+        let stamps: Vec<_> = paths.iter().map(|p| dupes::stamp(p).unwrap()).collect();
+        let unchanged = |id: i64| dupes::stamp(&paths[id as usize]) == Some(stamps[id as usize]);
+        let rows: [(i64, &[i64]); 2] = [(0, &[0, 1]), (2, &[2, 3])];
+        let ticked = HashSet::from([1, 3]);
+        assert_eq!(safe_to_trash(&rows, &ticked, unchanged), (vec![1, 3], 0));
+        std::fs::write(&paths[0], "another picture").unwrap(); // a keeper
+        assert_eq!(safe_to_trash(&rows, &ticked, unchanged), (vec![3], 1));
+        std::fs::write(&paths[3], "another picture").unwrap(); // a file going
+        assert_eq!(safe_to_trash(&rows, &ticked, unchanged), (vec![], 2));
+        assert_eq!(safe_to_trash(&rows, &HashSet::from([2, 3]), |_| true), (vec![], 1), "nothing kept");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn tagged_and_album_photos_count_as_organised() {
+        let dir = std::env::temp_dir().join(format!("photoloft-dupes-org-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("lib.sqlite3");
+        let lib = crate::library::Library::open(&db).unwrap();
+        let sql = "PRAGMA foreign_keys=OFF;
+            INSERT INTO photo_tags(photo_id, tag_id) VALUES (4, 1);
+            INSERT INTO album_photos(album_id, photo_id, added, position) VALUES (1, 7, 0, 0);";
+        lib.conn.execute_batch(sql).unwrap();
+        assert_eq!(organised_ids(&db), HashSet::from([4, 7]));
+        assert!(organised_ids(&dir.join("none")).is_empty());
+        drop(lib);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -55,6 +55,8 @@ pub enum Icon {
     Album,
     Tag,
     Timeline,
+    Compare,
+    Loupe,
 }
 
 /// Draws `icon` centred in `rect` (it uses the largest square that fits) in `color`.
@@ -384,6 +386,16 @@ impl<'a> Pen<'a> {
                     self.dot(3.6, y, 1.9);
                     self.rect(7.6, y - 2.2, 14.0, y + 2.2, 1.4);
                 }
+            }
+            Icon::Compare => {
+                self.rect(2.0, 3.0, 7.0, 13.0, 1.4);
+                self.rect(9.0, 3.0, 14.0, 13.0, 1.4);
+            }
+            Icon::Loupe => {
+                self.circle(7.0, 7.0, 5.0);
+                self.line(&[(10.6, 10.6), (13.8, 13.8)]);
+                self.line(&[(7.0, 4.8), (7.0, 9.2)]);
+                self.line(&[(4.8, 7.0), (9.2, 7.0)]);
             }
             Icon::Heart => {
                 let mut pts = self.arc(5.4, 6.2, 2.9, 135.0, 315.0);

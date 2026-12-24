@@ -241,7 +241,10 @@ fn scan(db: &Path, roots: &[String], progress: &dyn Fn(usize)) -> rusqlite::Resu
     // Folders that could not be read this time: their photos are not "gone".
     let mut unreadable: Vec<String> = Vec::new();
     // New paths by (mtime, size), to recognise a photo that was renamed or moved.
-    let mut arrived: HashMap<(i64, i64), Vec<Arrival>> = HashMap::new();
+    let mut arrived: HashSet<String> = HashSet::new();
+    // Every photo found, by (mtime, size): a moved photo's new row may already exist from a
+    // scan that was stopped part way (rows are committed as they arrive).
+    let mut seen_at: HashMap<(i64, i64), Vec<Arrival>> = HashMap::new();
     let (mut found, mut added, mut written) = (0usize, 0usize, 0usize);
     let mut upsert = conn.prepare(
         "INSERT INTO photos(path, folder, name, mtime, size, taken, star, edits, ctime) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
@@ -293,6 +296,7 @@ fn scan(db: &Path, roots: &[String], progress: &dyn Fn(usize)) -> rusqlite::Resu
                 }
                 let old = known.get(&key).copied();
                 seen.insert(key.clone());
+                seen_at.entry((mtime, size)).or_default().push((key.clone(), folder.clone(), name.clone()));
                 if old == Some((mtime, size)) {
                     if no_ctime.contains(&key) {
                         set_ctime.execute(params![ctime, key])?;
@@ -310,7 +314,7 @@ fn scan(db: &Path, roots: &[String], progress: &dyn Fn(usize)) -> rusqlite::Resu
                 upsert.execute(params![key, folder, name, mtime, size, taken, star, edits, ctime])?;
                 if old.is_none() {
                     added += 1;
-                    arrived.entry((mtime, size)).or_default().push((key.clone(), folder.clone(), name.clone()));
+                    arrived.insert(key.clone());
                 }
                 written += 1;
                 if written % 400 == 0 {
@@ -328,18 +332,33 @@ fn scan(db: &Path, roots: &[String], progress: &dyn Fn(usize)) -> rusqlite::Resu
         .filter(|p| live.iter().any(|r| under(p, r)) || !roots.iter().any(|r| under(p, r)))
         .filter(|p| !unreadable.iter().any(|d| under(p, d)))
         .collect();
-    // A photo that left one path and arrived at another (same time and size, and the only
-    // such pair) was renamed or moved: keep its row, so its star, edits and albums follow it.
+    // A photo that left one path and turned up at another (same time and size, and the only
+    // such pair) was renamed or moved: keep its row, so its star, edits, tags and albums follow
+    // it. The row at the new path is dropped only if nothing was set on it yet.
     let mut left: HashMap<(i64, i64), Vec<&String>> = HashMap::new();
     for p in &gone {
         left.entry(known[*p]).or_default().push(p);
     }
     let mut moved: HashSet<&String> = HashSet::new();
+    let mut arrived_moved = 0;
     {
+        let mut blank = conn.prepare(
+            "SELECT 1 FROM photos WHERE path = ?1 AND star = 0 AND edits = '' AND rating = 0 AND label = 0
+             AND caption = '' AND NOT EXISTS (SELECT 1 FROM photo_tags WHERE photo_id = photos.id)
+             AND NOT EXISTS (SELECT 1 FROM album_photos WHERE photo_id = photos.id)",
+        )?;
         let mut drop_new = conn.prepare("DELETE FROM photos WHERE path = ?1")?;
         let mut follow = conn.prepare("UPDATE photos SET path = ?1, folder = ?2, name = ?3 WHERE path = ?4")?;
         for (key, from) in &left {
-            if let ([old], Some([(new, folder, name)])) = (from.as_slice(), arrived.get(key).map(Vec::as_slice)) {
+            let [old] = from.as_slice() else { continue };
+            let candidates: Vec<&Arrival> = seen_at
+                .get(key)
+                .map(|list| list.iter().filter(|(p, ..)| arrived.contains(p) || blank.exists([p]).unwrap_or(false)).collect())
+                .unwrap_or_default();
+            if let [(new, folder, name)] = candidates.as_slice() {
+                if arrived.contains(new) {
+                    arrived_moved += 1;
+                }
                 drop_new.execute([new])?;
                 follow.execute(params![new, folder, name, old])?;
                 moved.insert(old);
@@ -349,11 +368,14 @@ fn scan(db: &Path, roots: &[String], progress: &dyn Fn(usize)) -> rusqlite::Resu
     {
         let mut del = conn.prepare("DELETE FROM photos WHERE path = ?1")?;
         for p in gone.iter().filter(|p| !moved.contains(*p)) {
-            del.execute([p])?;
+            // Looked at again: Undo may have brought it back from the Trash while we scanned.
+            if Path::new(p.as_str()).symlink_metadata().is_err() {
+                del.execute([p])?;
+            }
         }
     }
     conn.execute_batch("COMMIT")?;
-    Ok((found, added - moved.len(), gone.len() - moved.len()))
+    Ok((found, added - arrived_moved, gone.len() - moved.len()))
 }
 
 /// The date a camera wrote into the photo. Reads only the start of the file and takes the
@@ -509,6 +531,24 @@ mod tests {
         assert_eq!(moved.id, x.id);
         assert!(moved.star);
         assert!(lib.album_members(album).contains(&x.id));
+
+        // Moved again, but the scan that saw the new path stopped part way: its blank row is
+        // already in the library. The next scan still lets the star and album follow.
+        fs::rename(b.join("renamed.jpg"), a.join("again.jpg")).unwrap();
+        let meta = fs::metadata(a.join("again.jpg")).unwrap();
+        let mtime = meta.modified().unwrap().duration_since(UNIX_EPOCH).unwrap().as_secs() as i64;
+        let again = a.join("again.jpg").to_string_lossy().into_owned();
+        lib.conn
+            .execute(
+                "INSERT INTO photos(path, folder, name, mtime, size, taken) VALUES (?1, ?2, 'again.jpg', ?3, ?4, '')",
+                params![again, a.to_string_lossy(), mtime, meta.len() as i64],
+            )
+            .unwrap();
+        let (_, _, removed) = scan(&db, std::slice::from_ref(&r), &|_| {}).unwrap();
+        assert_eq!(removed, 0);
+        let back = lib.photos().into_iter().find(|p| p.name == "again.jpg").unwrap();
+        assert_eq!(back.id, x.id);
+        assert!(back.star && lib.album_members(album).contains(&x.id));
 
         // A folder that can't be read for a moment loses nothing.
         #[cfg(unix)]

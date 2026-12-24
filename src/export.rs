@@ -6,6 +6,8 @@ use crate::icons::{self, Icon, Kind};
 use crate::{formats, paths, theme};
 use eframe::egui::{self, vec2, Align, Align2, FontId, Label, Layout, RichText, Sense, TextEdit};
 use image::{codecs::jpeg::JpegEncoder, imageops::FilterType, DynamicImage};
+use std::fs::{File, OpenOptions};
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, Receiver};
@@ -89,20 +91,19 @@ pub fn render(path: &Path, edits: &Edits, max_edge: Option<u32>, quality: u8, di
     if let Some(edge) = max_edge.filter(|&e| out.width().max(out.height()) > e) {
         out = out.resize(edge, edge, FilterType::Lanczos3);
     }
-    let (target, file) = loop {
-        let target = unique_path(dir, name, |p| p.exists());
-        match std::fs::OpenOptions::new().write(true).create_new(true).open(&target) {
-            Ok(f) => break (target, f),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(e.to_string()),
-        }
-    };
-    let saved = JpegEncoder::new_with_quality(std::io::BufWriter::new(file), quality).encode_image(&out);
-    if let Err(e) = saved {
+    let (target, file) = claim(dir, name)?;
+    let written = write_jpeg(std::io::BufWriter::new(&file), &out, quality).and_then(|()| file.sync_all().map_err(|e| e.to_string()));
+    if let Err(e) = written {
         let _ = std::fs::remove_file(&target);
-        return Err(e.to_string());
+        return Err(e);
     }
     Ok(target)
+}
+
+/// Encodes and flushes, so an error on the last write is reported instead of lost on drop.
+fn write_jpeg(mut writer: impl Write, img: &DynamicImage, quality: u8) -> Result<(), String> {
+    JpegEncoder::new_with_quality(&mut writer, quality).encode_image(img).map_err(|e| e.to_string())?;
+    writer.flush().map_err(|e| e.to_string())
 }
 
 /// The file name (without extension) for photo number `index` of `total`.
@@ -118,15 +119,24 @@ pub fn base_name(stem: &str, index: usize, total: usize, rename: Option<&str>) -
     }
 }
 
-/// `name.jpg`, or `name (2).jpg`, `name (3).jpg`… the first one `exists` says is free.
-pub fn unique_path(dir: &Path, name: &str, exists: impl Fn(&Path) -> bool) -> PathBuf {
-    let mut target = dir.join(format!("{name}.jpg"));
-    let mut n = 2;
-    while exists(&target) {
-        target = dir.join(format!("{name} ({n}).jpg"));
-        n += 1;
+/// How many names `claim` tries before giving up.
+const MAX_NAMES: u32 = 10_000;
+
+/// Creates `name.jpg`, or `name (2).jpg`, `name (3).jpg`… the first one that is free. Anything
+/// at a name, even a dangling symlink, counts as taken.
+fn claim(dir: &Path, name: &str) -> Result<(PathBuf, File), String> {
+    for n in 1..=MAX_NAMES {
+        let target = dir.join(if n == 1 { format!("{name}.jpg") } else { format!("{name} ({n}).jpg") });
+        if target.symlink_metadata().is_ok() {
+            continue;
+        }
+        match OpenOptions::new().write(true).create_new(true).open(&target) {
+            Ok(f) => return Ok((target, f)),
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e.to_string()),
+        }
     }
-    target
+    Err(format!("No free file name for {name}.jpg"))
 }
 
 fn stem_of(path: &Path) -> String {
@@ -377,11 +387,46 @@ mod tests {
         assert_eq!(base_name("x", 0, 3, Some("  ")), "photo-001");
     }
 
+    fn temp(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("photoloft-export-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
     #[test]
     fn never_overwrites() {
-        let taken = ["/o/a.jpg", "/o/a (2).jpg"];
-        let exists = |p: &Path| taken.iter().any(|t| Path::new(t) == p);
-        assert_eq!(unique_path(Path::new("/o"), "b", exists), PathBuf::from("/o/b.jpg"));
-        assert_eq!(unique_path(Path::new("/o"), "a", exists), PathBuf::from("/o/a (3).jpg"));
+        let dir = temp("claim");
+        std::fs::write(dir.join("a.jpg"), "keep").unwrap();
+        assert_eq!(claim(&dir, "a").unwrap().0, dir.join("a (2).jpg"));
+        assert_eq!(claim(&dir, "a").unwrap().0, dir.join("a (3).jpg"));
+        assert_eq!(claim(&dir, "b").unwrap().0, dir.join("b.jpg"));
+        assert_eq!(std::fs::read(dir.join("a.jpg")).unwrap(), b"keep");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dangling_symlink_is_taken() {
+        let dir = temp("link");
+        std::os::unix::fs::symlink(dir.join("gone"), dir.join("a.jpg")).unwrap();
+        assert_eq!(claim(&dir, "a").unwrap().0, dir.join("a (2).jpg"));
+        assert!(!dir.join("gone").exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_failed_flush_is_an_error() {
+        struct Full;
+        impl Write for Full {
+            fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+                Ok(b.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Err(std::io::Error::other("disk full"))
+            }
+        }
+        let img = DynamicImage::new_rgb8(4, 4);
+        assert_eq!(write_jpeg(std::io::BufWriter::new(Full), &img, 90), Err("disk full".to_string()));
     }
 }

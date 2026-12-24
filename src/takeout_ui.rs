@@ -96,6 +96,7 @@ impl Summary {
             None if self.copied + self.there == 0 && self.problems.is_empty() && self.failed == 0 => {
                 return "No photos or videos found there.".into();
             }
+            None if self.copied + self.there == 0 && !self.problems.is_empty() => return self.problems.join(" · "),
             None => format!("Imported {done} into {}", short(&self.dest)),
         };
         if self.there > 0 {

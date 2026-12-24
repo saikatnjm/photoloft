@@ -1,6 +1,7 @@
 //! The ratings, labels, captions and tags part of the main window: keys, the Info panel's fields,
 //! the grid's badges, the right-click menus and the sidebar's TAGS list.
 use super::{photos_word, side_row, App, Menu};
+use crate::albums::Membership;
 use crate::icons::{self, Icon};
 use crate::library::Photo;
 use crate::tags::{self, Tag, TagRow, LABELS};
@@ -287,7 +288,7 @@ impl App {
     /// Saves a caption whose box has gone (another photo, the viewer, a closed panel).
     pub(super) fn keep_caption(&mut self) {
         let Some((id, ..)) = self.marks.caption else { return };
-        let gone = !self.show_info || self.viewer.is_some() || self.slideshow.is_some() || self.dupes.open;
+        let gone = !self.show_info || self.viewer.is_some() || self.compare.is_some() || self.slideshow.is_some() || self.dupes.open;
         if gone || self.selected != Some(id) || self.picked.len() > 1 {
             self.flush_caption();
         }
@@ -513,11 +514,33 @@ impl App {
         match self.lib.rename_tag(id, name) {
             Ok(new) => {
                 if old.is_some_and(|old| self.marks.view.as_ref().is_some_and(|v| v.to_lowercase() == old)) {
-                    self.marks.view = Some(new);
+                    self.marks.view = Some(new.clone());
                 }
                 self.refresh_tags();
+                // Merged into another tag: photos waiting in the Trash come back with that one.
+                let kept = self.marks.tags.iter().find(|t| t.name.eq_ignore_ascii_case(&new)).map(|t| t.id);
+                if let Some(kept) = kept.filter(|&k| k != id) {
+                    self.retag_undo(id, Some(kept));
+                }
             }
             Err(why) => self.say(why),
+        }
+    }
+
+    /// A tag that was merged (`Some`) or deleted (`None`) changes in the photos Undo can bring back.
+    fn retag_undo(&mut self, from: i64, to: Option<i64>) {
+        let Some((batch, _)) = self.undo.as_mut() else { return };
+        for (_, _, was_in) in batch.iter_mut() {
+            was_in.retain_mut(|m| match m {
+                Membership::Tag(t) if *t == from => match to {
+                    Some(to) => {
+                        *t = to;
+                        true
+                    }
+                    None => false,
+                },
+                _ => true,
+            });
         }
     }
 
@@ -549,7 +572,10 @@ impl App {
         if go || enter {
             self.marks.confirm_delete = None;
             let note = match self.lib.delete_tag(id) {
-                Ok(()) => format!("Deleted the tag “{name}”"),
+                Ok(()) => {
+                    self.retag_undo(id, None);
+                    format!("Deleted the tag “{name}”")
+                }
                 Err(e) => format!("Could not delete the tag: {e}"),
             };
             self.refresh_tags();

@@ -92,9 +92,14 @@ impl Slideshow {
         }
     }
 
-    fn step(&mut self, d: isize) {
+    fn step(&mut self, d: isize, now: Instant) {
         let n = self.ids.len() as isize;
         self.target = (self.target as isize + d).rem_euclid(n) as usize;
+        // The old timer is void. It restarts when the new slide shows, or now if we are back
+        // on the slide already showing.
+        self.remaining = Duration::from_secs_f32(self.secs);
+        let back = self.cur.is_some() && self.target == self.shown;
+        self.deadline = (back && !self.paused && n > 1).then(|| now + self.remaining);
     }
 
     fn set_secs(&mut self, secs: f32, now: Instant) {
@@ -108,7 +113,7 @@ impl Slideshow {
     fn toggle_pause(&mut self, now: Instant) {
         if self.paused {
             self.paused = false;
-            self.deadline = Some(now + self.remaining);
+            self.deadline = (self.ids.len() > 1).then(|| now + self.remaining);
         } else {
             self.paused = true;
             self.remaining = self.deadline.map_or(Duration::from_secs_f32(self.secs), |d| d.saturating_duration_since(now));
@@ -153,10 +158,10 @@ impl Slideshow {
             self.toggle_pause(now);
         }
         if left {
-            self.step(-1);
+            self.step(-1, now);
         }
         if right {
-            self.step(1);
+            self.step(1, now);
         }
 
         // Take in a finished preload.
@@ -185,15 +190,15 @@ impl Slideshow {
                 }
             }
         } else if self.ids.len() > 1 && self.deadline.is_some_and(|d| now >= d) {
-            self.step(1);
-            self.deadline = None;
+            self.step(1, now);
             ctx.request_repaint(); // the next slide may be ready already: show it now, not on the next input
         }
 
-        // Keep the slide we need next on its way.
+        // Keep the slide we need next on its way. One decode at a time: while one runs, further
+        // steps only move the target, and the latest one is loaded when it finishes.
         let want = if self.cur.is_none() || self.target != self.shown { self.target } else { (self.shown + 1) % self.ids.len() };
-        let have = self.ready.as_ref().is_some_and(|(i, _)| *i == want) || self.loading.as_ref().is_some_and(|(i, _)| *i == want);
-        if !have && !(want == self.shown && self.cur.is_some()) {
+        let have = self.ready.as_ref().is_some_and(|(i, _)| *i == want);
+        if !have && self.loading.is_none() && !(want == self.shown && self.cur.is_some()) {
             self.load(&ctx, want, photos, by_id);
         }
 
@@ -234,8 +239,9 @@ impl Slideshow {
         } else {
             ctx.set_cursor_icon(CursorIcon::None);
         }
-        // Sleep until the next slide is due (nothing is scheduled while paused).
-        if let Some(d) = self.deadline.filter(|_| self.fade.is_none()) {
+        // Sleep until the next slide is due (nothing is scheduled while paused, or while a slide
+        // is loading: its thread wakes us).
+        if let Some(d) = self.deadline.filter(|_| self.fade.is_none() && self.target == self.shown) {
             ctx.request_repaint_after(d.saturating_duration_since(now));
         }
         stop
@@ -279,10 +285,13 @@ impl Slideshow {
             self.last_move = now; // keep the strip up while the mouse rests on it
         }
         if prev {
-            self.step(-1);
+            self.step(-1, now);
         }
         if next {
-            self.step(1);
+            self.step(1, now);
+        }
+        if prev || next {
+            ctx.request_repaint(); // the load starts on the next frame
         }
         if pause {
             self.toggle_pause(now);
@@ -291,5 +300,31 @@ impl Slideshow {
             self.set_secs(secs, now);
         }
         exit
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_manual_step_drops_the_old_timer() {
+        let now = Instant::now();
+        let mut s = Slideshow::new(vec![1, 2, 3], 0, false);
+        s.cur = Some(Slide { tex: None });
+        s.deadline = Some(now);
+        s.step(1, now);
+        assert_eq!((s.target, s.deadline), (1, None));
+        s.step(-1, now); // back before it loaded: the show must not stall
+        assert_eq!(s.deadline, Some(now + Duration::from_secs(4)));
+    }
+
+    #[test]
+    fn a_single_photo_has_no_timer() {
+        let now = Instant::now();
+        let mut s = Slideshow::new(vec![1], 0, false);
+        s.toggle_pause(now);
+        s.toggle_pause(now);
+        assert_eq!(s.deadline, None);
     }
 }

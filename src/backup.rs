@@ -3,13 +3,14 @@
 //! Layout: `<dest>/Photoloft Backup/<folder name>/<path inside that folder>`, plus the library
 //! (stars and edits). Only new and changed photos are copied, on a thread of its own with progress
 //! and Cancel. Nothing is ever deleted there, a newer file there is never replaced, and originals
-//! are only read.
+//! are only read. A manifest there remembers which original (of which library) wrote each file:
+//! only that one may replace it, anything else gets a " (2)" name beside it.
 use crate::export::header;
 use crate::icons::{self, Icon, Kind};
 use crate::library::{Library, Photo};
 use crate::{paths, theme};
 use eframe::egui::{self, vec2, Align, Align2, Color32, Label, Layout, RichText, Sense, TextEdit};
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -20,8 +21,13 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// The one folder Photoloft makes at the destination.
 const FOLDER: &str = "Photoloft Backup";
+/// The library snapshots of versions before 0.3 (one name for every library). Left as they are.
 const LIBRARY: &str = "photoloft-library.db";
 const PREVIOUS: &str = "photoloft-library-previous.db";
+/// Which original wrote each file: `file in the backup \t original \t library id`.
+const MANIFEST: &str = ".photoloft-manifest";
+/// The manifest is also saved this often, so a cancelled or crashed run keeps its records.
+const SAVE_EVERY: usize = 500;
 /// FAT drives keep times to 2 seconds only.
 const SLACK: Duration = Duration::from_secs(2);
 const DAY: u64 = 86_400;
@@ -37,6 +43,7 @@ fn folder_names(roots: &[String], saved: &[(String, String)]) -> Vec<(String, St
     let mut taken: HashSet<String> = names.iter().map(|(_, n)| n.to_lowercase()).collect();
     taken.insert(LIBRARY.to_string());
     taken.insert(PREVIOUS.to_string());
+    taken.insert(MANIFEST.to_string());
     for root in roots {
         if names.iter().any(|(r, _)| r == root) {
             continue;
@@ -107,26 +114,6 @@ fn unplugged_mount(path: &Path) -> bool {
     spot && cfg!(unix) && drive_of(path).is_some() && drive_of(path) == drive_of(Path::new("/"))
 }
 
-/// On drives that ignore letter case (most USB sticks, Windows and Mac disks, network shares),
-/// `IMG.JPG` and `img.jpg` would land on one file: later ones get " (2)", " (3)"…
-fn keep_apart(files: &mut [(PathBuf, PathBuf)]) {
-    let mut seen = HashSet::new();
-    for (_, rel) in files.iter_mut() {
-        if seen.insert(rel.to_string_lossy().to_lowercase()) {
-            continue;
-        }
-        let stem = rel.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-        let ext = rel.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
-        for n in 2.. {
-            let other = rel.with_file_name(format!("{stem} ({n}){ext}"));
-            if seen.insert(other.to_string_lossy().to_lowercase()) {
-                *rel = other;
-                break;
-            }
-        }
-    }
-}
-
 /// `3412` as `3,412`.
 fn count(n: usize) -> String {
     let digits = n.to_string();
@@ -166,6 +153,180 @@ fn folder_path(raw: &str) -> Option<PathBuf> {
         None => PathBuf::from(raw),
     };
     path.is_absolute().then_some(path)
+}
+
+// ---------------------------------------------------------------- who wrote what
+
+/// A path as one manifest field: `/` between parts, tabs and line breaks escaped. Names that are
+/// not Unicode keep their exact bytes, so two of them are never taken for one.
+fn field(path: &Path) -> String {
+    let bytes = path.as_os_str().as_encoded_bytes();
+    let unicode = path.to_str().is_some();
+    let mut out = Vec::with_capacity(bytes.len());
+    for &b in bytes {
+        let b = if cfg!(windows) && b == b'\\' { b'/' } else { b };
+        if matches!(b, b'%' | b'\t' | b'\n' | b'\r') || (!unicode && !b.is_ascii()) {
+            out.extend(format!("%{b:02X}").bytes());
+        } else {
+            out.push(b);
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// `name.jpg`, then `name (2).jpg`, `name (3).jpg`…
+fn numbered(rel: &Path, n: usize) -> PathBuf {
+    if n < 2 {
+        return rel.to_path_buf();
+    }
+    let mut name = rel.file_stem().unwrap_or_default().to_os_string();
+    name.push(format!(" ({n})"));
+    if let Some(ext) = rel.extension() {
+        name.push(".");
+        name.push(ext);
+    }
+    rel.with_file_name(name)
+}
+
+/// The same file as far as a backup can tell.
+fn identical(backup: &fs::Metadata, source: (u64, SystemTime)) -> bool {
+    let Ok(time) = backup.modified() else { return false };
+    backup.is_file() && backup.len() == source.0 && time <= source.1 + SLACK && source.1 <= time + SLACK
+}
+
+/// Where one original goes.
+struct Spot {
+    rel: PathBuf,
+    /// Write it down as ours (once it is really there).
+    record: bool,
+}
+
+#[derive(Default)]
+struct Manifest {
+    /// File in the backup, lower case (most drives ignore it) → (as written, original, library).
+    files: HashMap<String, (String, String, String)>,
+    /// This library's originals → their key in `files`.
+    mine: HashMap<String, String>,
+    library: String,
+    changed: bool,
+}
+
+/// The manifest's lines; none if there is no manifest yet.
+fn read_manifest(root: &Path) -> io::Result<Vec<(String, String, String)>> {
+    let bytes = match fs::read(root.join(MANIFEST)) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e),
+    };
+    Ok(String::from_utf8_lossy(&bytes)
+        .lines()
+        .filter_map(|l| {
+            let mut f = l.split('\t');
+            Some((f.next()?.to_string(), f.next()?.to_string(), f.next()?.to_string()))
+        })
+        .collect())
+}
+
+impl Manifest {
+    fn load(root: &Path, library: String) -> io::Result<Self> {
+        let mut m = Manifest { library, ..Manifest::default() };
+        for (file, source, lib) in read_manifest(root)? {
+            m.insert(file, source, lib);
+        }
+        Ok(m)
+    }
+
+    /// The first record of a file stands.
+    fn insert(&mut self, file: String, source: String, library: String) {
+        let key = file.to_lowercase();
+        if self.files.contains_key(&key) {
+            return;
+        }
+        if library == self.library {
+            self.mine.insert(source.clone(), key.clone());
+        }
+        self.files.insert(key, (file, source, library));
+    }
+
+    fn record(&mut self, rel: &Path, source: &Path) {
+        self.insert(field(rel), field(source), self.library.clone());
+        self.changed = true;
+    }
+
+    /// The name this original may write in the backup: the one it wrote before, else the first
+    /// free one. A file that is there without a record counts as ours only if it is identical.
+    fn spot(&self, root: &Path, rel: &Path, source: &Path) -> io::Result<Spot> {
+        let meta = fs::metadata(source)?;
+        let ours = (meta.len(), meta.modified()?);
+        let from = field(source);
+        if let Some(key) = self.mine.get(&from) {
+            let found = (1..=self.files.len() + 1).map(|n| numbered(rel, n)).find(|c| field(c).to_lowercase() == *key);
+            if let Some(rel) = found {
+                return Ok(Spot { rel, record: false });
+            }
+        }
+        for n in 1.. {
+            let rel = numbered(rel, n);
+            let there = fs::symlink_metadata(root.join(&rel));
+            match self.files.get(&field(&rel).to_lowercase()) {
+                // The same photo from an earlier install: nothing to copy, and not ours to change.
+                Some((_, s, _)) if *s == from && there.as_ref().is_ok_and(|m| identical(m, ours)) => {
+                    return Ok(Spot { rel, record: false });
+                }
+                Some(_) => {}
+                None => match there {
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Spot { rel, record: true }),
+                    Err(e) => return Err(e),
+                    Ok(m) if identical(&m, ours) => return Ok(Spot { rel, record: true }),
+                    Ok(_) => {}
+                },
+            }
+        }
+        Err(io::ErrorKind::AlreadyExists.into())
+    }
+
+    /// Writes it whole or not at all. Records another computer added meanwhile are kept.
+    fn save(&mut self, root: &Path) -> io::Result<()> {
+        use std::io::Write;
+        if !self.changed {
+            return Ok(());
+        }
+        let mut lines: HashMap<String, (String, String, String)> = HashMap::new();
+        for line in read_manifest(root)? {
+            lines.entry(line.0.to_lowercase()).or_insert(line);
+        }
+        for (key, line) in &self.files {
+            lines.entry(key.clone()).or_insert_with(|| line.clone());
+        }
+        let mut lines: Vec<_> = lines.into_values().collect();
+        lines.sort();
+        let text: String = lines.iter().map(|(f, s, l)| format!("{f}\t{s}\t{l}\n")).collect();
+        let part = root.join(format!("{MANIFEST}-{}.photoloft-part", self.library));
+        fs::create_dir_all(root)?;
+        let written = File::create(&part).and_then(|mut f| {
+            f.write_all(text.as_bytes())?;
+            f.sync_all()?;
+            fs::rename(&part, root.join(MANIFEST))
+        });
+        match written {
+            Ok(()) => self.changed = false,
+            Err(_) => {
+                let _ = fs::remove_file(&part);
+            }
+        }
+        written
+    }
+}
+
+/// This library's own random-enough id, made on its first backup and kept in its settings.
+fn library_id(db: &Path) -> rusqlite::Result<String> {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let conn = rusqlite::Connection::open(db)?;
+    conn.execute_batch("PRAGMA busy_timeout=3000")?;
+    let mut h = DefaultHasher::new();
+    (SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos()), std::process::id(), db).hash(&mut h);
+    conn.execute("INSERT OR IGNORE INTO settings(key, value) VALUES ('library_id', ?1)", [format!("{:016x}", h.finish())])?;
+    conn.query_row("SELECT value FROM settings WHERE key = 'library_id'", [], |r| r.get(0))
 }
 
 // ---------------------------------------------------------------- copying
@@ -264,9 +425,11 @@ fn copy_file(source: &Path, target: &Path, cancel: &AtomicBool) -> io::Result<bo
     written.map(|()| true)
 }
 
-/// A consistent copy of the library, stars and edits included.
-fn save_library(db: &Path, dir: &Path) -> Result<(), rusqlite::Error> {
-    let part = dir.join(format!("{LIBRARY}.photoloft-part"));
+/// A consistent copy of the library, stars and edits included. Each library has its own name, so a
+/// fresh install or a second computer never rotates yours away.
+fn save_library(db: &Path, dir: &Path, id: &str) -> Result<(), rusqlite::Error> {
+    let name = format!("photoloft-library-{id}.db");
+    let part = dir.join(format!("{name}.photoloft-part"));
     let _ = fs::remove_file(&part);
     let quoted = part.to_string_lossy().replace('\'', "''");
     let conn = rusqlite::Connection::open(db)?;
@@ -276,11 +439,10 @@ fn save_library(db: &Path, dir: &Path) -> Result<(), rusqlite::Error> {
     // (Opened for writing: Windows refuses to flush a file opened only for reading.)
     drop(conn);
     fs::OpenOptions::new().write(true).open(&part).and_then(|f| f.sync_all()).map_err(io)?;
-    // The one before is kept: a fresh install or a second computer never wipes the only copy of
-    // your stars and edits.
-    let current = dir.join(LIBRARY);
+    // The one before is kept too.
+    let current = dir.join(name);
     if current.is_file() {
-        let _ = fs::rename(&current, dir.join(PREVIOUS));
+        let _ = fs::rename(&current, dir.join(format!("photoloft-library-{id}-previous.db")));
     }
     fs::rename(&part, current).map_err(io)
 }
@@ -298,28 +460,49 @@ fn run(plan: &Plan, cancel: &AtomicBool, step: &dyn Fn(usize)) -> Summary {
     // The drive it started on; an unplugged drive leaves its folder behind on the system disk.
     let drive = drive_of(&plan.dest);
     let gone = || drive.is_none() || drive_of(&plan.dest) != drive || unplugged_mount(&plan.dest);
+    let id = match library_id(&plan.db) {
+        Ok(id) => id,
+        Err(e) => {
+            s.stopped = Some("Photoloft couldn't read its library");
+            s.library_error = Some(e.to_string());
+            return s;
+        }
+    };
+    // Unreadable: carry on as if empty (that never replaces anything); saving reads it again, so
+    // it is never written over.
+    let mut manifest = Manifest::load(&root, id.clone()).unwrap_or_else(|_| Manifest { library: id.clone(), ..Manifest::default() });
     for (i, (source, rel)) in plan.files.iter().enumerate() {
         if cancel.load(Ordering::Relaxed) {
             s.cancelled = true;
-            return s;
+            break;
         }
         // Never make folders where an unplugged drive used to be.
         if gone() {
             s.stopped = Some(GONE);
-            return s;
+            break;
+        }
+        if i > 0 && i % SAVE_EVERY == 0 {
+            let _ = manifest.save(&root); // tried again, and reported, at the end
         }
         let photo = i < plan.photos;
-        match copy_file(source, &root.join(rel), cancel) {
+        let copied = manifest.spot(&root, rel, source).and_then(|spot| {
+            let copied = copy_file(source, &root.join(&spot.rel), cancel)?;
+            if spot.record {
+                manifest.record(&spot.rel, source);
+            }
+            Ok(copied)
+        });
+        match copied {
             Ok(true) if photo => s.copied += 1,
             Ok(false) if photo => s.there += 1,
             Ok(_) => {}
             Err(e) if e.kind() == io::ErrorKind::Interrupted => {
                 s.cancelled = true;
-                return s;
+                break;
             }
             Err(e) if disk_full(&e) => {
                 s.stopped = Some(FULL);
-                return s;
+                break;
             }
             Err(e) => {
                 s.failed += 1;
@@ -333,7 +516,16 @@ fn run(plan: &Plan, cancel: &AtomicBool, step: &dyn Fn(usize)) -> Summary {
     }
     if gone() {
         s.stopped = Some(GONE);
-    } else if let Err(e) = fs::create_dir_all(&root).map_err(|e| e.to_string()).and_then(|()| save_library(&plan.db, &root).map_err(|e| e.to_string())) {
+        return s;
+    }
+    if let Err(e) = manifest.save(&root) {
+        s.failed += 1;
+        s.first_error.get_or_insert(format!("{MANIFEST}: {e}"));
+    }
+    if s.cancelled || s.stopped.is_some() {
+        return s;
+    }
+    if let Err(e) = fs::create_dir_all(&root).map_err(|e| e.to_string()).and_then(|()| save_library(&plan.db, &root, &id).map_err(|e| e.to_string())) {
         if e.contains("disk is full") {
             s.stopped = Some(FULL);
         } else {
@@ -530,7 +722,6 @@ impl Backup {
                 files.extend(Some(folder.join(ini)).filter(|p| p.is_file()).and_then(|p| inside(&p)));
             }
         }
-        keep_apart(&mut files);
         self.result.clear();
         self.running = Some(Running::start(ctx, Plan { files, photos: count, dest, db: self.db.clone() }));
     }
@@ -697,18 +888,6 @@ mod tests {
         list.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect()
     }
 
-    #[test]
-    fn same_name_in_other_case_kept_apart() {
-        let mut f = vec![
-            (PathBuf::from("/a/IMG.JPG"), PathBuf::from("P/IMG.JPG")),
-            (PathBuf::from("/a/img.jpg"), PathBuf::from("P/img.jpg")),
-            (PathBuf::from("/a/x.jpg"), PathBuf::from("P/x.jpg")),
-        ];
-        keep_apart(&mut f);
-        assert_eq!(f[1].1, PathBuf::from("P/img (2).jpg"));
-        assert_eq!(f[2].1, PathBuf::from("P/x.jpg"));
-    }
-
     #[cfg(unix)]
     #[test]
     fn empty_mount_point_is_not_a_drive() {
@@ -769,6 +948,8 @@ mod tests {
         fs::write(root.join("Trip/.picasa.ini"), "[a.jpg]").unwrap();
         let db = base.join("lib.sqlite3");
         Library::open(&db).unwrap();
+        let id = library_id(&db).unwrap();
+        assert_eq!(library_id(&db).unwrap(), id);
 
         let roots = vec![root.to_string_lossy().into_owned()];
         assert!(inside_library(&root.join("Trip"), &roots));
@@ -783,7 +964,7 @@ mod tests {
         let first = go();
         assert_eq!((first.copied, first.there, first.failed, first.library_error), (2, 0, 0, None));
         let out = dest.join(FOLDER);
-        assert!(out.join("Pictures/Trip/.picasa.ini").is_file() && out.join(LIBRARY).is_file());
+        assert!(out.join("Pictures/Trip/.picasa.ini").is_file() && out.join(format!("photoloft-library-{id}.db")).is_file() && out.join(MANIFEST).is_file());
 
         let second = go();
         assert_eq!((second.copied, second.there, second.failed, second.library_error), (0, 2, 0, None));
@@ -794,5 +975,102 @@ mod tests {
         assert_eq!(fs::read_to_string(out.join("Pictures/b.jpg")).unwrap(), "two, edited");
         assert!(!out.join("Pictures/b.jpg.photoloft-part").exists());
         let _ = fs::remove_dir_all(&base);
+    }
+
+    /// A scratch folder with one destination and as many libraries as asked for.
+    fn scratch(name: &str) -> PathBuf {
+        let base = std::env::temp_dir().join(format!("photoloft-backup-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(base.join("drive")).unwrap();
+        base
+    }
+
+    fn photo(path: &Path, text: &str, secs: u64) {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+        let file = fs::OpenOptions::new().write(true).open(path).unwrap();
+        file.set_modified(UNIX_EPOCH + Duration::from_secs(secs)).unwrap();
+    }
+
+    /// Backs up `(original, path in the backup)` pairs with the library `db`.
+    fn back_up(base: &Path, db: &str, files: &[(&Path, &str)]) -> Summary {
+        let db = base.join(db);
+        Library::open(&db).unwrap();
+        let files: Vec<_> = files.iter().map(|(s, r)| (s.to_path_buf(), PathBuf::from(r))).collect();
+        let plan = Plan { photos: files.len(), files, dest: base.join("drive"), db };
+        let s = run(&plan, &AtomicBool::new(false), &|_| {});
+        assert_eq!((s.failed, &s.first_error, &s.library_error), (0, &None, &None));
+        s
+    }
+
+    fn read(path: PathBuf) -> String {
+        fs::read_to_string(path).unwrap()
+    }
+
+    #[test]
+    fn two_libraries_never_overwrite_each_other() {
+        let base = scratch("two");
+        let (a, b, out) = (base.join("a/x.jpg"), base.join("b/x.jpg"), base.join("drive").join(FOLDER));
+        photo(&a, "mine", 1_000_000);
+        photo(&b, "theirs, newer", 2_000_000);
+        back_up(&base, "one.db", &[(&a, "P/x.jpg")]);
+        back_up(&base, "two.db", &[(&b, "P/x.jpg")]);
+        assert_eq!(read(out.join("P/x.jpg")), "mine");
+        assert_eq!(read(out.join("P/x (2).jpg")), "theirs, newer");
+        // Each keeps updating its own.
+        photo(&a, "mine, edited", 3_000_000);
+        photo(&b, "theirs, edited", 3_000_000);
+        back_up(&base, "one.db", &[(&a, "P/x.jpg")]);
+        back_up(&base, "two.db", &[(&b, "P/x.jpg")]);
+        assert_eq!(read(out.join("P/x.jpg")), "mine, edited");
+        assert_eq!(read(out.join("P/x (2).jpg")), "theirs, edited");
+        assert!(!out.join("P/x (3).jpg").exists());
+        // Each has its own library snapshot, and a reinstall copies nothing that is already there.
+        let again = back_up(&base, "three.db", &[(&a, "P/x.jpg")]);
+        assert_eq!((again.copied, again.there), (0, 1));
+        let snapshots = fs::read_dir(&out).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with("photoloft-library-"));
+        assert_eq!(snapshots.count(), 5); // three libraries, two of them saved twice
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn case_twins_stay_apart_after_one_is_deleted() {
+        let base = scratch("case");
+        let (big, small) = (base.join("a/IMG.JPG"), base.join("b/img.jpg"));
+        let out = base.join("drive").join(FOLDER);
+        photo(&big, "big", 1_000_000);
+        photo(&small, "small one", 2_000_000);
+        back_up(&base, "lib.db", &[(&big, "P/IMG.JPG"), (&small, "P/img.jpg")]);
+        assert_eq!(read(out.join("P/img (2).jpg")), "small one");
+        photo(&small, "small, edited", 3_000_000);
+        back_up(&base, "lib.db", &[(&small, "P/img.jpg")]);
+        assert_eq!(read(out.join("P/IMG.JPG")), "big");
+        assert_eq!(read(out.join("P/img (2).jpg")), "small, edited");
+        assert!(!out.join("P/img.jpg").exists() || read(out.join("P/img.jpg")) == "big");
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn older_backups_are_adopted_only_when_identical() {
+        let base = scratch("adopt");
+        let (same, other) = (base.join("a/same.jpg"), base.join("a/other.jpg"));
+        let out = base.join("drive").join(FOLDER);
+        photo(&same, "same", 1_000_000);
+        photo(&other, "new one", 2_000_000);
+        photo(&out.join("P/same.jpg"), "same", 1_000_000);
+        photo(&out.join("P/other.jpg"), "somebody's", 1_000);
+        let s = back_up(&base, "lib.db", &[(&same, "P/same.jpg"), (&other, "P/other.jpg")]);
+        assert_eq!((s.copied, s.there), (1, 1));
+        assert_eq!(read(out.join("P/other.jpg")), "somebody's");
+        assert_eq!(read(out.join("P/other (2).jpg")), "new one");
+        photo(&same, "same, edited", 3_000_000);
+        back_up(&base, "lib.db", &[(&same, "P/same.jpg")]);
+        assert_eq!(read(out.join("P/same.jpg")), "same, edited");
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn manifest_fields_stay_on_one_line() {
+        assert_eq!(field(Path::new("a\tb\n%.jpg")), "a%09b%0A%25.jpg");
     }
 }

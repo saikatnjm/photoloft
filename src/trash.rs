@@ -68,7 +68,10 @@ mod imp {
     use std::path::{Path, PathBuf};
 
     pub fn trash(path: &Path) -> Result<Trashed, String> {
-        let dev = fs::metadata(path).map_err(|e| e.to_string())?.dev();
+        // Where the file really is: through a linked folder, the walk up to the drive's top would
+        // otherwise follow the link's parents, not the drive's.
+        let real = real_path(path)?;
+        let dev = fs::symlink_metadata(&real).map_err(|e| e.to_string())?.dev();
         let home = std::env::var_os("HOME").map(PathBuf::from).ok_or("no home folder")?;
         let data = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).unwrap_or_else(|| home.join(".local/share"));
         let home_trash = data.join("Trash");
@@ -81,13 +84,7 @@ mod imp {
             home_trash
         } else {
             let uid = fs::metadata(&home).map_err(|e| e.to_string())?.uid();
-            let mut top = path.parent().ok_or("no folder")?.to_path_buf();
-            while let Some(up) = top.parent() {
-                if !same_drive(up) {
-                    break;
-                }
-                top = up.to_path_buf();
-            }
+            let top = top_of(&real, same_drive)?;
             let dir = top.join(format!(".Trash-{uid}"));
             top_dir = Some(top);
             dir
@@ -105,7 +102,7 @@ mod imp {
             let info = infos.join(format!("{n}.trashinfo"));
             if let Ok(mut f) = OpenOptions::new().write(true).create_new(true).open(&info) {
                 let when = crate::library::format_unix(now_local()).replacen(':', "-", 2).replacen(' ', "T", 1);
-                let shown = top_dir.as_deref().and_then(|t| path.strip_prefix(t).ok()).unwrap_or(path);
+                let shown = top_dir.as_deref().and_then(|t| real.strip_prefix(t).ok()).unwrap_or(&real);
                 let body = format!("[Trash Info]\nPath={}\nDeletionDate={when}\n", encode(shown));
                 f.write_all(body.as_bytes()).map_err(|e| e.to_string())?;
                 claimed = Some((files.join(&n), info));
@@ -118,6 +115,21 @@ mod imp {
             return Err(e.to_string());
         }
         Ok(Trashed { from: path.to_path_buf(), stored: Some(stored), info: Some(info) })
+    }
+
+    /// The path with its folder's links followed (the file itself is what gets moved).
+    fn real_path(path: &Path) -> Result<PathBuf, String> {
+        let folder = fs::canonicalize(path.parent().ok_or("no folder")?).map_err(|e| e.to_string())?;
+        Ok(folder.join(path.file_name().ok_or("no file name")?))
+    }
+
+    /// The highest folder above `real` that is still on its drive.
+    fn top_of(real: &Path, same_drive: impl Fn(&Path) -> bool) -> Result<PathBuf, String> {
+        let mut top = real.parent().ok_or("no folder")?;
+        while let Some(up) = top.parent().filter(|up| same_drive(up)) {
+            top = up;
+        }
+        Ok(top.to_path_buf())
     }
 
     /// The spec wants local time; `date +%z` is the one dependency-free way to know the offset.
@@ -158,6 +170,20 @@ mod imp {
         fn encodes_paths() {
             assert_eq!(super::encode(std::path::Path::new("/a b/ছবি.jpg")), "/a%20b/%E0%A6%9B%E0%A6%AC%E0%A6%BF.jpg");
         }
+
+        #[test]
+        fn drive_top_is_found_from_the_real_folder() {
+            let root = std::env::temp_dir().join(format!("photoloft-top-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&root);
+            std::fs::create_dir_all(root.join("drive/pics")).unwrap();
+            std::fs::create_dir_all(root.join("home")).unwrap();
+            std::os::unix::fs::symlink(root.join("drive/pics"), root.join("home/link")).unwrap();
+            let drive = std::fs::canonicalize(root.join("drive")).unwrap();
+            let real = super::real_path(&root.join("home/link/a.jpg")).unwrap();
+            assert_eq!(real, drive.join("pics/a.jpg"));
+            assert_eq!(super::top_of(&real, |p| p.starts_with(&drive)).unwrap(), drive);
+            std::fs::remove_dir_all(&root).unwrap();
+        }
     }
 }
 
@@ -192,15 +218,47 @@ mod imp {
     use std::os::windows::process::CommandExt;
     use std::path::Path;
 
+    /// `SHFileOperationW` with FOF_ALLOWUNDO | NOCONFIRMATION | SILENT | NOERRORUI | WANTNUKEWARNING
+    /// (0x4454): if a file can't go to the Recycle Bin (bin turned off, file too big), Windows asks
+    /// before destroying it. The struct layout is the 64-bit one (32-bit Windows packs it).
+    const SCRIPT: &str = r#"$ErrorActionPreference = 'Stop'
+$p = $env:PHOTOLOFT_TRASH
+if ($p.StartsWith('\\') -or ([System.IO.DriveInfo]::new([System.IO.Path]::GetPathRoot($p))).DriveType -ne 'Fixed') { exit 3 }
+if ([IntPtr]::Size -ne 8) { exit 1 }
+Add-Type -TypeDefinition '
+using System;
+using System.Runtime.InteropServices;
+public static class PhotoloftBin {
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    struct SHFILEOPSTRUCT {
+        public IntPtr hwnd;
+        public uint wFunc;
+        public IntPtr pFrom;
+        public IntPtr pTo;
+        public ushort fFlags;
+        [MarshalAs(UnmanagedType.Bool)] public bool fAnyOperationsAborted;
+        public IntPtr hNameMappings;
+        public string lpszProgressTitle;
+    }
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+    static extern int SHFileOperationW(ref SHFILEOPSTRUCT op);
+    public static bool Send(string path) {
+        SHFILEOPSTRUCT op = new SHFILEOPSTRUCT();
+        op.wFunc = 3;
+        op.fFlags = 0x4454;
+        op.pFrom = Marshal.StringToHGlobalUni(path + "\0");
+        try { return SHFileOperationW(ref op) == 0 && !op.fAnyOperationsAborted; }
+        finally { Marshal.FreeHGlobal(op.pFrom); }
+    }
+}
+'
+if (-not [PhotoloftBin]::Send($p)) { exit 2 }"#;
+
     pub fn trash(path: &Path) -> Result<Trashed, String> {
         const NO_WINDOW: u32 = 0x0800_0000;
-        // Network and removable drives have no Recycle Bin: Windows would delete for good, so refuse.
-        let script = "$p = $env:PHOTOLOFT_TRASH; \
-            if ($p.StartsWith('\\\\') -or ([System.IO.DriveInfo]::new([System.IO.Path]::GetPathRoot($p))).DriveType -ne 'Fixed') { exit 3 }; \
-            Add-Type -AssemblyName Microsoft.VisualBasic; \
-            [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile($p, 'OnlyErrorDialogs', 'SendToRecycleBin')";
+        // Network and removable drives have no Recycle Bin: refuse outright rather than offer to destroy.
         let status = std::process::Command::new("powershell")
-            .args(["-NoProfile", "-NonInteractive", "-Command", script])
+            .args(["-NoProfile", "-NonInteractive", "-Command", SCRIPT])
             .env("PHOTOLOFT_TRASH", path)
             .creation_flags(NO_WINDOW)
             .output()
@@ -208,11 +266,10 @@ mod imp {
         if let Ok(Some(3)) = status {
             return Err("this drive has no Recycle Bin, so Photoloft won't delete from it".into());
         }
-        let ok = matches!(status, Ok(Some(0)));
-        if ok && !path.exists() {
+        if matches!(status, Ok(Some(0))) && !path.exists() {
             Ok(Trashed { from: path.to_path_buf(), stored: None, info: None })
         } else {
-            Err("couldn't move it to the Recycle Bin".into())
+            Err("Not moved to the Recycle Bin".into())
         }
     }
 }

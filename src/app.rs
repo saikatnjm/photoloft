@@ -9,6 +9,7 @@ mod app_timeline;
 
 use crate::albums::{Album, Membership};
 use crate::backup::Backup;
+use crate::compare::{self, Compare};
 use crate::dupes_ui::{self, Dupes};
 use crate::export::{self, Outcome};
 use crate::search::Filter;
@@ -182,6 +183,7 @@ pub struct App {
     current_group: Option<usize>,
     sidebar_group: Option<usize>,
     viewer: Option<Viewer>,
+    compare: Option<Compare>,
     show_folders: bool,
     show_about: bool,
     add_path: String,
@@ -271,6 +273,7 @@ impl App {
             current_group: None,
             sidebar_group: None,
             viewer: None,
+            compare: None,
             show_folders: false,
             show_about: false,
             add_path: paths::pictures_dir().to_string_lossy().into_owned(),
@@ -291,8 +294,27 @@ impl App {
     }
 
     fn reload(&mut self) {
+        let before: HashMap<i64, (PathBuf, i64, i64)> =
+            self.photos.iter().map(|p| (p.id, (p.path.clone(), p.mtime, p.size))).collect();
         self.photos = self.lib.photos();
         self.by_id = self.photos.iter().enumerate().map(|(i, p)| (p.id, i)).collect();
+        // A photo changed on disk, gone, or a number now used by another photo: forget what was
+        // drawn or read for it, so nothing stale (or someone else's picture) is shown.
+        let changed: HashSet<i64> = before
+            .into_iter()
+            .filter(|(id, was)| {
+                self.by_id.get(id).is_none_or(|&i| {
+                    let p = &self.photos[i];
+                    (&p.path, p.mtime, p.size) != (&was.0, was.1, was.2)
+                })
+            })
+            .map(|(id, _)| id)
+            .collect();
+        if !changed.is_empty() {
+            self.textures.retain(|id, _| !changed.contains(id));
+            self.infos.retain(|id, _| !changed.contains(id));
+            self.failed.retain(|id| !changed.contains(id));
+        }
         self.refresh_albums();
         self.refresh_tags();
         self.last_reload = Instant::now();
@@ -396,6 +418,13 @@ impl App {
         self.years = app_timeline::year_starts(&groups);
         self.order = groups.iter().flat_map(|g| g.items.iter().map(|&i| self.photos[i].id)).collect();
         self.groups = groups;
+        // A search or filter that hides the selected photos lets go of them, so Enter, Delete
+        // and the Info panel never act on photos you can't see. (The open viewer keeps its own.)
+        let shown: HashSet<i64> = self.order.iter().copied().collect();
+        self.picked.retain(|id| shown.contains(id));
+        if self.selected.is_some_and(|id| !shown.contains(&id)) {
+            self.selected = None;
+        }
     }
 
     fn start_scan(&mut self, ctx: &egui::Context) {
@@ -503,6 +532,11 @@ impl App {
 
         for done in self.thumbs.rx.try_iter() {
             self.pending.remove(&done.id);
+            // Made before the latest rotate or edit: drop it, and the grid asks for a fresh one.
+            let current = self.by_id.get(&done.id).map(|&i| self.photos[i].edits.encode());
+            if current.is_some_and(|e| e != done.edits) {
+                continue;
+            }
             match done.image {
                 Some(img) => {
                     let size = [img.width() as usize, img.height() as usize];
@@ -846,6 +880,61 @@ impl App {
         self.selected = None;
     }
 
+    fn start_compare(&mut self) {
+        let ids = self.targets();
+        if !compare::can_compare(ids.len()) {
+            self.note = "Select 2 to 4 photos to compare them (Ctrl + click).".into();
+            return;
+        }
+        self.flush_caption();
+        let photos = &self.photos;
+        self.compare = Some(Compare::new(ids.iter().filter_map(|id| self.by_id.get(id)).map(|&i| &photos[i])));
+    }
+
+    fn compare_ui(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        self.status_bar(ui);
+        let Some(c) = self.compare.as_mut() else { return };
+        if !c.refresh(&self.photos, &self.by_id) {
+            // The last one went to the Trash.
+            self.compare = None;
+            ctx.request_repaint();
+            return;
+        }
+        c.poll(&ctx, &self.photos, &self.by_id);
+        let mut action = c.ui(ui, &self.photos, &self.by_id, &self.textures);
+        // Leaving returns to the grid with these photos still selected.
+        self.picked = c.ids().into_iter().collect();
+        self.selected = c.active_id();
+        let Some(id) = self.selected else { return };
+        if ctx.memory(|m| m.focused().is_none()) && self.confirm_trash.is_none() {
+            let (star, del, undo) = ctx.input(|i| {
+                let del = i.key_pressed(Key::Delete) || (i.key_pressed(Key::Backspace) && i.modifiers.command);
+                let undo = i.key_pressed(Key::Z) && i.modifiers.command && !i.modifiers.shift;
+                (i.key_pressed(Key::S) && i.modifiers.is_none(), del, undo)
+            });
+            if star {
+                action = compare::Action::Star;
+            }
+            if del {
+                action = compare::Action::Trash;
+            }
+            if undo {
+                self.undo_trash();
+            }
+            self.mark_keys(&ctx, &[id]);
+        }
+        match action {
+            compare::Action::None => {}
+            compare::Action::Close => {
+                self.compare = None;
+                ctx.request_repaint();
+            }
+            compare::Action::Star => self.toggle_star(id),
+            compare::Action::Trash => self.request_trash(&ctx, vec![id]),
+        }
+    }
+
     fn open_viewer(&mut self, ctx: &egui::Context, id: i64) {
         if let Some(&i) = self.by_id.get(&id) {
             let moved = self.viewer.as_ref().map(|v| v.last_move);
@@ -853,6 +942,7 @@ impl App {
             if let Some(t) = moved {
                 v.last_move = t; // arrow keys don't pop the fullscreen controls back up
             }
+            v.loupe_on = self.viewer.as_ref().is_some_and(|old| old.loupe_on);
             self.viewer = Some(v);
             self.selected = Some(id);
             self.picked = HashSet::from([id]);
@@ -863,9 +953,13 @@ impl App {
         if self.textures.len() <= KEEP_TEXTURES + 100 {
             return;
         }
-        let mut by_age: Vec<(u64, i64)> = self.textures.iter().map(|(id, (_, used))| (*used, *id)).collect();
+        // Never what is on screen now: a huge window can show more than KEEP_TEXTURES at once,
+        // and dropping those would load them again every frame.
+        let mut by_age: Vec<(u64, i64)> =
+            self.textures.iter().filter(|(_, (_, used))| *used != self.frame).map(|(id, (_, used))| (*used, *id)).collect();
         by_age.sort_unstable();
-        for (_, id) in by_age.iter().take(self.textures.len() - KEEP_TEXTURES) {
+        let extra = self.textures.len().saturating_sub(KEEP_TEXTURES);
+        for (_, id) in by_age.iter().take(extra) {
             self.textures.remove(id);
         }
     }
@@ -997,8 +1091,8 @@ impl App {
         egui::Panel::top("top")
             .frame(Frame::new().fill(theme::PANEL).inner_margin(theme::BAR_MARGIN))
             .show(ui, |ui| {
-                // Below ~1080 px the named buttons fold to icons (their words move to the tooltip).
-                let compact = ui.available_width() < 1080.0;
+                // Below ~1180 px the named buttons fold to icons (their words move to the tooltip).
+                let compact = ui.available_width() < 1180.0;
                 ui.horizontal(|ui| {
                     ui.add_space(4.0);
                     // In an album its name takes the wordmark's place, with the way back.
@@ -1027,6 +1121,13 @@ impl App {
                     icons::paint(ui.painter(), glass, Icon::Search, glass_color);
                     if search.changed() {
                         self.groups_dirty = true;
+                    }
+                    if search.lost_focus() {
+                        // Enter or Esc closed the search box: they are not meant for the photos too.
+                        ui.input_mut(|i| {
+                            i.consume_key(egui::Modifiers::NONE, Key::Enter);
+                            i.consume_key(egui::Modifiers::NONE, Key::Escape);
+                        });
                     }
                     if search.has_focus() && self.search.is_empty() {
                         egui::Area::new(egui::Id::unique("search-hint"))
@@ -1101,6 +1202,16 @@ impl App {
                     if icons::adaptive_button(ui, Icon::Play, "Slideshow", tip, compact, icons::Kind::Primary).clicked() {
                         self.start_slideshow(&ctx);
                     }
+                    ui.add_enabled_ui(compare::can_compare(self.picked.len()), |ui| {
+                        let tip = "Compare 2 to 4 selected photos side by side (C)";
+                        // Its label only when the right-hand side (size slider, Backup, Duplicates,
+                        // Info, More) still has its room after it; otherwise the icon with a tooltip.
+                        let tight = compact || ui.available_width() < 640.0;
+                        let button = icons::adaptive_button(ui, Icon::Compare, "Compare", tip, tight, icons::Kind::Secondary);
+                        if button.on_disabled_hover_text(tip).clicked() {
+                            self.start_compare();
+                        }
+                    });
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let more = icons::icon_button(ui, Icon::More, "More: folders, rescan, about");
                         let busy = self.scan_rx.is_some();
@@ -1221,7 +1332,7 @@ impl App {
                     let ctx = ui.ctx().clone();
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         // These act on the grid, which the Duplicates screen covers.
-                        if self.dupes.open {
+                        if self.dupes.open || self.compare.is_some() {
                             return;
                         }
                         let n = self.picked.len();
@@ -1930,6 +2041,10 @@ impl App {
             if info {
                 self.show_info = !self.show_info;
             }
+            if ctx.input(|i| i.key_pressed(Key::C) && i.modifiers.is_none()) {
+                self.start_compare();
+                ctx.request_repaint();
+            }
         }
         if let Some(id) = opened {
             self.open_viewer(&ctx, id);
@@ -2100,7 +2215,7 @@ impl eframe::App for App {
         self.poll(&ctx);
         self.keep_caption();
         // Waits while the viewer is open, so rating there never loses your place.
-        if self.viewer.is_none() && std::mem::take(&mut self.marks.stale) {
+        if self.viewer.is_none() && self.compare.is_none() && std::mem::take(&mut self.marks.stale) {
             self.groups_dirty |= !self.search.trim().is_empty() || self.starred_only || self.marks.view.is_some();
         }
         // "Today" moves on at midnight.
@@ -2112,6 +2227,9 @@ impl eframe::App for App {
             self.slideshow_ui(ui);
         } else if self.viewer.is_some() {
             self.viewer_ui(ui);
+        } else if self.compare.is_some() {
+            self.over_photo = false;
+            self.compare_ui(ui);
         } else if self.photos.is_empty() && self.lib.roots().is_empty() {
             if self.takeout.running() {
                 self.status_bar(ui);

@@ -192,7 +192,8 @@ impl Library {
     }
 
     /// Fills albums with the queued photos the library knows by now; the rest wait for a later
-    /// scan (unless their file is gone). Albums of the same name are merged.
+    /// scan (unless their file is gone from a destination that is there). Albums of the same name
+    /// are merged.
     pub fn apply_takeout_albums(&self) {
         let waiting = self.setting(WAITING).unwrap_or_default();
         if waiting.is_empty() {
@@ -209,7 +210,12 @@ impl Library {
                     Some((last, ids)) if *last == name => ids.push(id),
                     _ => ready.push((name, vec![id])),
                 },
-                None if Path::new(path).is_file() => left.push(line),
+                // The list holds `<dest>/<year>/<file>`; `<dest>/Albums` is missing while the drive is.
+                None if Path::new(path).is_file()
+                    || Path::new(path).ancestors().nth(2).is_some_and(|dest| !dest.join("Albums").is_dir()) =>
+                {
+                    left.push(line)
+                }
                 None => {}
             }
         }
@@ -318,6 +324,26 @@ mod tests {
         assert_eq!(lib.add_to_album(album, &[photo.id]).unwrap(), 1);
         drop(lib);
         assert_eq!(counts(&Library::open(&db).unwrap()), [("Old friends".into(), 1)]);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn takeout_entries_wait_for_an_unplugged_destination() {
+        let dir = temp("unplugged");
+        let (dest, away) = (dir.join("drive"), dir.join("away"));
+        fs::create_dir_all(dest.join("Albums")).unwrap();
+        fs::write(dest.join("Albums/Goa.txt"), "2019/a.jpg\n").unwrap();
+        let lib = Library::open(&dir.join("lib.sqlite3")).unwrap();
+        lib.queue_takeout_albums(&dest);
+        fs::rename(&dest, &away).unwrap();
+        lib.apply_takeout_albums();
+        fs::create_dir_all(&dest).unwrap(); // an empty mount point
+        lib.apply_takeout_albums();
+        assert!(lib.setting(WAITING).is_some_and(|w| w.starts_with("Goa\t")));
+        fs::remove_dir(&dest).unwrap();
+        fs::rename(&away, &dest).unwrap();
+        lib.apply_takeout_albums(); // back, and the file is truly gone
+        assert_eq!(lib.setting(WAITING).as_deref(), Some(""));
         let _ = fs::remove_dir_all(&dir);
     }
 

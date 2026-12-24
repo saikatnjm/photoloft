@@ -6,6 +6,7 @@
 mod albums;
 mod app;
 mod backup;
+mod compare;
 mod dupes;
 mod dupes_ui;
 mod edits;
@@ -14,6 +15,7 @@ mod formats;
 mod icons;
 mod info;
 mod library;
+mod loupe;
 mod paths;
 mod picasa;
 mod raw;

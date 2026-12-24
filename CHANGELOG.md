@@ -9,11 +9,22 @@
 - **Ratings, colour labels, tags and captions**: keys 0–5 rate, 6–9 label, Ctrl+K tags; nested tags like Places/Dhaka; captions under the photo.
 - **Search filters**: `tag:beach`, `rating:>=4`, `label:red`, `year:2021`, `starred`, `album:"Best of"`; words also find captions and tags.
 - **Timeline view**: photos by day and month, with a scrubber to jump through the years.
+- **Compare** 2–4 photos side by side (C) with synced zoom; rate, label or trash the one you're looking at.
+- **Loupe**: hold Z (or the middle mouse button) in the viewer for a 100% magnifier.
 
 ### Fixed
 - A renamed or moved photo keeps its stars, edits, albums and tags.
 - A folder that can't be read for a moment no longer loses its photos' stars, edits and albums.
 - "1 photo" and "1 folder" instead of "1 photos".
+- Windows: backups always ended with "Access is denied"; fixed.
+- Windows: moving to the Recycle Bin could delete for good when the Bin was off or full; Windows now warns first.
+- Backups never overwrite files written by another computer or library, even when names differ only in letter case; each library keeps its own copy of the library file.
+- The duplicate finder rechecks every file before anything goes to the Trash, and prefers keeping photos you rated, labelled, captioned, tagged or put in albums.
+- Ratings, tags and albums survive a rescan that was stopped part way, or one that finishes right after Undo.
+- Exports report a full disk instead of leaving a cut-off file; a broken link in the export folder no longer hangs the export.
+- Google Photos import: a damaged zip stops the import before anything is copied; Pixel motion videos get the right date.
+- Double-click in the viewer toggles fit / 100% (it closed the viewer).
+- Idle CPU: no more busy repaints from the slideshow, huge windows, or holding an arrow key.
 
 ## [0.2.0] - 2026-12-24
 

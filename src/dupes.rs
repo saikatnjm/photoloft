@@ -13,6 +13,7 @@ use std::io::{self, Read};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::SystemTime;
 
 /// Most hash bits that may differ between two "similar" photos.
 const MAX_DISTANCE: u32 = 6;
@@ -41,6 +42,15 @@ pub struct Group {
     pub wasted_bytes: u64,
 }
 
+/// A file's size and modification time: enough to tell that it was changed or replaced.
+pub type Stamp = (u64, SystemTime);
+
+/// The file's [`Stamp`] now; `None` if it is not a readable file.
+pub fn stamp(path: &Path) -> Option<Stamp> {
+    let meta = fs::metadata(path).ok().filter(|m| m.is_file())?;
+    Some((meta.len(), meta.modified().ok()?))
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Report {
     /// Biggest saving first. A [`Kind::Similar`] group holds at most the keeper of an exact group,
@@ -48,12 +58,21 @@ pub struct Report {
     pub groups: Vec<Group>,
     /// Sharpness (higher is sharper) of the photos in `groups`, where it could be measured.
     pub sharpness: HashMap<i64, f32>,
+    /// Each photo in `groups` as its file was before the scan read it. Nothing may be trashed
+    /// on the strength of this report unless the files still match.
+    pub stamps: HashMap<i64, Stamp>,
 }
 
 /// Looks for duplicates among `photos`. Slow: call it on its own thread. `progress` gets
 /// (steps done, steps in all) from worker threads. Returns an empty report if cancelled.
+/// `organised` holds the ids of photos with tags or albums (see [`keeper`]).
 // TODO: keep hashes between runs (keyed by path, size, mtime) in the library.
-pub fn scan(photos: Vec<Photo>, cancel: Arc<AtomicBool>, progress: impl Fn(usize, usize) + Send) -> Report {
+pub fn scan(
+    photos: Vec<Photo>,
+    organised: &HashSet<i64>,
+    cancel: Arc<AtomicBool>,
+    progress: impl Fn(usize, usize) + Send,
+) -> Report {
     let cancelled = || cancel.load(Ordering::Relaxed);
 
     // Sizes come from the disk, not the index, which may be stale. Two names for one file
@@ -66,6 +85,7 @@ pub fn scan(photos: Vec<Photo>, cancel: Arc<AtomicBool>, progress: impl Fn(usize
     order.sort_by_key(|&i| links[i]); // real files win over links to them
     let mut seen = HashSet::new();
     let mut files: Vec<(&Photo, u64)> = Vec::new(); // photo, size on disk
+    let mut stamps: HashMap<i64, Stamp> = HashMap::new();
     for i in order {
         if cancelled() {
             return Report::default();
@@ -74,6 +94,9 @@ pub fn scan(photos: Vec<Photo>, cancel: Arc<AtomicBool>, progress: impl Fn(usize
         let (Ok(real), Ok(meta)) = (fs::canonicalize(&p.path), fs::metadata(&p.path)) else { continue };
         if meta.is_file() && seen.insert(real) {
             files.push((p, meta.len()));
+            if let Ok(modified) = meta.modified() {
+                stamps.insert(p.id, (meta.len(), modified));
+            }
         }
     }
 
@@ -115,7 +138,7 @@ pub fn scan(photos: Vec<Photo>, cancel: Arc<AtomicBool>, progress: impl Fn(usize
     let pixels_of = |i: usize| *pixels[i].get_or_init(|| pixel_count(&files[i].0.path));
     let make_group = |kind: Kind, members: &[usize]| {
         let candidates: Vec<(&Photo, u64)> = members.iter().map(|&i| (files[i].0, pixels_of(i))).collect();
-        let keep = keeper(&candidates)?;
+        let keep = keeper(&candidates, organised)?;
         let wasted_bytes = members.iter().filter(|&&i| files[i].0.id != keep).map(|&i| files[i].1).sum();
         Some(Group { kind, ids: members.iter().map(|&i| files[i].0.id).collect(), keep, wasted_bytes })
     };
@@ -153,19 +176,18 @@ pub fn scan(photos: Vec<Photo>, cancel: Arc<AtomicBool>, progress: impl Fn(usize
     let Some(clusters) = cluster(&bits, MAX_DISTANCE, &cancel) else { return Report::default() };
     let hash_of: HashMap<usize, u64> = comparable.iter().copied().collect();
     for c in clusters {
-        let members: Vec<usize> = c.iter().map(|&n| comparable[n].0).collect();
-        let Some(g) = make_group(Kind::Similar, &members) else { continue };
-        // A~B~C chains: only photos that look like the keeper itself belong with it.
-        let kept = members.iter().find(|&&i| files[i].0.id == g.keep).and_then(|i| hash_of.get(i)).copied();
-        let close: Vec<usize> = members
-            .iter()
-            .copied()
-            .filter(|i| kept.zip(hash_of.get(i)).is_some_and(|(k, h)| (k ^ h).count_ones() <= MAX_DISTANCE))
-            .collect();
-        if close.len() == members.len() {
-            groups.push(g);
-        } else if close.len() >= 2 {
-            groups.extend(make_group(Kind::Similar, &close));
+        let mut members: Vec<usize> = c.iter().map(|&n| comparable[n].0).collect();
+        // A~B~C chains: only photos that look like the keeper itself belong with it. Dropping some
+        // can change the keeper, so repeat until everyone left is close to the final one.
+        while members.len() >= 2 {
+            let Some(g) = make_group(Kind::Similar, &members) else { break };
+            let keep = members.iter().copied().find(|&i| files[i].0.id == g.keep);
+            let Some(close) = keep.map(|k| near(&members, k, &hash_of)) else { break };
+            if close.len() == members.len() {
+                groups.push(g);
+                break;
+            }
+            members = close;
         }
     }
 
@@ -181,12 +203,22 @@ pub fn scan(photos: Vec<Photo>, cancel: Arc<AtomicBool>, progress: impl Fn(usize
     }
 
     groups.sort_by_key(|g| (std::cmp::Reverse(g.wasted_bytes), g.keep));
-    Report { groups, sharpness }
+    stamps.retain(|id, _| grouped.contains(id));
+    Report { groups, sharpness, stamps }
 }
 
-/// Which photo of a group to keep, given each one's pixel count: starred, then edited, then most
-/// pixels, biggest file, taken first, shortest path. `None` only for an empty group.
-pub fn keeper(group: &[(&Photo, u64)]) -> Option<i64> {
+/// The members whose hash is within [`MAX_DISTANCE`] of the keeper's.
+fn near(members: &[usize], keep: usize, hashes: &HashMap<usize, u64>) -> Vec<usize> {
+    let close = |i: &usize| {
+        hashes.get(&keep).zip(hashes.get(i)).is_some_and(|(k, h)| (k ^ h).count_ones() <= MAX_DISTANCE)
+    };
+    members.iter().copied().filter(close).collect()
+}
+
+/// Which photo of a group to keep, given each one's pixel count: starred, then edited, then one the
+/// user has organised (rated, labelled, captioned, or in `organised`: tagged or in an album), then
+/// most pixels, biggest file, taken first, shortest path. `None` only for an empty group.
+pub fn keeper(group: &[(&Photo, u64)], organised: &HashSet<i64>) -> Option<i64> {
     // Files within 2% of the biggest count as equally big: a re-save a few bytes larger is no
     // reason to keep a copy over the original.
     let biggest = group.iter().map(|(p, _)| p.size.max(0)).max().unwrap_or(0);
@@ -196,6 +228,7 @@ pub fn keeper(group: &[(&Photo, u64)]) -> Option<i64> {
             (
                 !p.star,
                 p.edits.is_empty(),
+                p.rating == 0 && p.label == 0 && p.caption.trim().is_empty() && !organised.contains(&p.id),
                 std::cmp::Reverse(*pixels),
                 p.size.max(0) * 100 < biggest * 98,
                 (p.taken.is_empty(), p.taken.as_str()),
@@ -464,7 +497,8 @@ mod tests {
             p
         };
         let (a, mut b) = (base(1), base(2));
-        let pick = |a: &Photo, pa, b: &Photo, pb| keeper(&[(a, pa), (b, pb)]).unwrap();
+        let none = HashSet::new();
+        let pick = |a: &Photo, pa, b: &Photo, pb| keeper(&[(a, pa), (b, pb)], &none).unwrap();
         b.path = PathBuf::from("/a/b.jpg");
         assert_eq!(pick(&a, 100, &b, 100), 2, "shortest path");
         let mut a = a;
@@ -477,7 +511,29 @@ mod tests {
         assert_eq!(pick(&a, 101, &b, 100), 2, "edited");
         a.star = true;
         assert_eq!(pick(&a, 101, &b, 100), 1, "starred");
-        assert_eq!(keeper(&[]), None);
+        assert_eq!(keeper(&[], &none), None);
+    }
+
+    #[test]
+    fn keeper_prefers_an_organised_photo() {
+        let plain = photo(1, PathBuf::from("/a/a.jpg"));
+        let other = photo(2, PathBuf::from("/a/longer-name.jpg"));
+        let pick = |b: &Photo, organised: &HashSet<i64>| keeper(&[(&plain, 100), (b, 1)], organised).unwrap();
+        let none = HashSet::new();
+        assert_eq!(pick(&other, &none), 1);
+        let (mut rated, mut labelled, mut captioned) = (other.clone(), other.clone(), other.clone());
+        (rated.rating, labelled.label, captioned.caption) = (1, 1, "Nana".into());
+        assert!([rated, labelled, captioned].iter().all(|b| pick(b, &none) == 2));
+        assert_eq!(pick(&other, &HashSet::from([2])), 2, "tagged or in an album");
+    }
+
+    #[test]
+    fn only_photos_close_to_the_keeper_stay() {
+        // 0 and 2 join through 1 but are 12 bits apart
+        let hashes = HashMap::from([(0, 0u64), (1, 0b11_1111), (2, 0b1111_1111_1111)]);
+        assert_eq!(near(&[0, 1, 2], 0, &hashes), [0, 1]);
+        assert_eq!(near(&[0, 1, 2], 1, &hashes), [0, 1, 2]);
+        assert_eq!(near(&[0, 1, 2], 2, &hashes), [1, 2]);
     }
 
     #[test]
@@ -500,7 +556,7 @@ mod tests {
         let photos = vec![photo(1, a.clone()), photo(2, b), photo(3, c), photo(4, a), photo(5, dir.join("gone"))];
         let last = Arc::new(Mutex::new((0, 0)));
         let seen = last.clone();
-        let report = scan(photos.clone(), Arc::default(), move |d, t| *seen.lock().unwrap() = (d, t));
+        let report = scan(photos.clone(), &HashSet::new(), Arc::default(), move |d, t| *seen.lock().unwrap() = (d, t));
         let (done, total) = *last.lock().unwrap();
         assert_eq!(done, total);
         assert_eq!(report.groups.len(), 2);
@@ -510,7 +566,9 @@ mod tests {
         let similar = report.groups.iter().find(|g| g.kind == Kind::Similar).unwrap();
         assert_eq!((similar.ids.as_slice(), similar.keep), ([1, 3].as_slice(), 1));
         assert!([1, 2, 3].iter().all(|id| report.sharpness.contains_key(id)));
-        assert!(scan(photos, Arc::new(AtomicBool::new(true)), |_, _| {}).groups.is_empty());
+        assert_eq!(report.stamps.len(), 3);
+        assert_eq!(report.stamps.get(&1), stamp(&photos[0].path).as_ref());
+        assert!(scan(photos, &HashSet::new(), Arc::new(AtomicBool::new(true)), |_, _| {}).groups.is_empty());
         let _ = fs::remove_dir_all(&dir);
     }
 }

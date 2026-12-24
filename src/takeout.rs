@@ -237,6 +237,7 @@ pub fn sidecar<'a>(media: &str, jsons: impl Iterator<Item = (&'a str, &'a str)> 
     let (stem, ext) = media.rsplit_once('.').map_or((media, String::new()), |(s, e)| (s, format!(".{e}")));
     let find = |name: &str, number: &str| {
         let full = format!("{name}{SUPPLEMENT}");
+        let is_cut = |base: &str| base.chars().count() >= CUT && full.starts_with(base);
         // (how good, index): 0 is `name.json`, 1 the long form, 2 and 3 a name that was cut.
         jsons
             .clone()
@@ -251,7 +252,7 @@ pub fn sidecar<'a>(media: &str, jsons: impl Iterator<Item = (&'a str, &'a str)> 
                     0
                 } else if base.len() > name.len() && full.starts_with(base) {
                     1
-                } else if base.chars().count() >= CUT && full.starts_with(base) {
+                } else if is_cut(base) {
                     if title == name { 2 } else { 3 }
                 } else {
                     return None;
@@ -259,7 +260,16 @@ pub fn sidecar<'a>(media: &str, jsons: impl Iterator<Item = (&'a str, &'a str)> 
                 Some((rank, i))
             })
             .min()
-            .map(|(_, i)| i)
+            .map(|(rank, i)| {
+                if rank < 3 {
+                    return i;
+                }
+                // Another photo's title: one that names this photo wins, whatever its counter.
+                let named = |(file, title): (&str, &str)| {
+                    title == media && file.strip_suffix(".json").is_some_and(|b| is_cut(counter(b).0))
+                };
+                jsons.clone().position(named).unwrap_or(i)
+            })
     };
     let numbered = |stem: &str| {
         let (plain, number) = counter(stem);
@@ -305,6 +315,15 @@ pub fn safe_name(name: &str) -> String {
         c if c.starts_with('.') => format!("_{c}"),
         c => c.into(),
     }
+}
+
+/// `name` cut to what a file name can surely hold, the same way every time.
+fn album_file(name: &str) -> String {
+    let mut end = name.len().min(150);
+    while !name.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}.txt", safe_name(&name[..end]))
 }
 
 /// `a.jpg`, then `a (2).jpg`, `a (3).jpg` …
@@ -610,7 +629,9 @@ fn unique_items(cat: &Catalogue, sum: &mut Summary) -> Vec<Item> {
                 albums.extend(album_of(&f.dir, cat.titles.get(&f.dir).map(String::as_str)));
                 let own = cat.meta_of(f).or_else(|| {
                     let (stem, ext) = f.name.rsplit_once('.')?;
-                    VIDEOS.contains(&ext.to_ascii_lowercase().as_str()).then(|| stills.get(&(f.dir.as_str(), stem)).copied())?
+                    let still = |s: &str| stills.get(&(f.dir.as_str(), s)).copied();
+                    // A Pixel motion video `x.MP` sits beside `x.MP.jpg`.
+                    VIDEOS.contains(&ext.to_ascii_lowercase().as_str()).then(|| still(&f.name).or_else(|| still(stem)))?
                 });
                 if let Some(own) = own {
                     match &mut meta {
@@ -711,16 +732,17 @@ fn write_albums(dest: &Path, albums: &BTreeMap<String, Vec<String>>) -> io::Resu
     }
     let dir = dest.join("Albums");
     fs::create_dir_all(&dir)?;
+    let mut first = Ok(());
     for (name, files) in albums {
-        let path = dir.join(format!("{name}.txt"));
-        let old = match fs::read_to_string(&path) {
-            Ok(t) => t,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
-            Err(e) => return Err(e), // never replace a list that could not be read
+        let path = dir.join(album_file(name));
+        let done = match fs::read_to_string(&path) {
+            Ok(old) => replace_file(&path, &album_list(&old, files)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => replace_file(&path, &album_list("", files)),
+            Err(e) => Err(e), // never replace a list that could not be read
         };
-        replace_file(&path, &album_list(&old, files))?;
+        first = first.and(done);
     }
-    Ok(())
+    first
 }
 
 /// Adds these photos' entries to the index, keeping what earlier imports wrote.
@@ -730,10 +752,17 @@ fn write_index(dest: &Path, add: &BTreeMap<String, String>) -> io::Result<()> {
     }
     let path = dest.join(INDEX);
     let mut all = BTreeMap::new();
-    if let Ok(old) = fs::read_to_string(&path) {
-        if let Some(Json::Object(photos)) = Json::parse(&old).as_ref().and_then(|j| j.get("photos")) {
+    // Never replace an index that could not be read or understood.
+    match fs::read_to_string(&path) {
+        Ok(old) => {
+            let json = Json::parse(&old);
+            let Some(Json::Object(photos)) = json.as_ref().and_then(|j| j.get("photos")) else {
+                return Err(io::Error::new(io::ErrorKind::InvalidData, format!("{INDEX} is damaged")));
+            };
             all.extend(photos.iter().map(|(k, v)| (k.clone(), index_entry(v))));
         }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
     }
     all.extend(add.clone());
     let body: Vec<String> = all.iter().map(|(k, v)| format!("{}:{v}", quoted(k))).collect();
@@ -777,6 +806,11 @@ pub fn run(sources: &[PathBuf], dest: &Path, cancel: &AtomicBool, step: &dyn Fn(
             let name = source.file_name().unwrap_or_default().to_string_lossy();
             sum.problems.push(format!("Couldn't open {name}: {e}"));
         }
+    }
+    // Without its sidecars photos would be filed by the wrong date, and copied again once repaired.
+    if let Some(problem) = sum.problems.first_mut() {
+        problem.push_str(". Nothing was copied; fix or remove that file and try again");
+        return sum;
     }
     let items = if cancel.load(Ordering::Relaxed) { Vec::new() } else { unique_items(&cat, &mut sum) };
 
@@ -931,6 +965,86 @@ mod tests {
         let second = go();
         assert_eq!((second.copied, second.there, second.failed), (0, 3, 0), "{second:?}");
         assert_eq!(fs::read_to_string(dest.join("Albums/Goa trip.txt")).unwrap(), "2019/b.jpg\n");
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("photoloft-takeout-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn a_damaged_or_unreadable_index_is_left_alone() {
+        let dest = scratch("index");
+        let add = BTreeMap::from([("2019/b.jpg".to_string(), entry_text(true, "", &[]))]);
+        for bad in [&b"{\"photos\":"[..], b"{}", b"\xff"] {
+            fs::write(dest.join(INDEX), bad).unwrap();
+            assert!(write_index(&dest, &add).is_err());
+            assert_eq!(fs::read(dest.join(INDEX)).unwrap(), bad);
+        }
+        fs::remove_file(dest.join(INDEX)).unwrap();
+        write_index(&dest, &add).unwrap();
+        assert!(dest.join(INDEX).is_file());
+        let _ = fs::remove_dir_all(&dest);
+    }
+
+    #[test]
+    fn a_motion_video_takes_its_stills_metadata() {
+        let found = |name: &str| Found {
+            dir: "d".into(),
+            name: name.into(),
+            size: 1,
+            time: 0,
+            from: Origin::File(name.into()),
+        };
+        let mut cat = Catalogue { media: vec![found("PXL_1.MP"), found("PXL_1.MP.jpg")], ..Catalogue::default() };
+        cat.json("d".into(), "PXL_1.MP.jpg.json".into(), r#"{"title":"PXL_1.MP.jpg","description":"sea"}"#);
+        let items = unique_items(&cat, &mut Summary::default());
+        assert_eq!(items.len(), 2);
+        assert!(items.iter().all(|i| i.meta.as_ref().is_some_and(|m| m.description == "sea")));
+    }
+
+    #[test]
+    fn a_cut_sidecar_goes_to_the_photo_it_names() {
+        let stem = "x".repeat(46);
+        let (a, b) = (format!("{stem}A.jpg"), format!("{stem}B.jpg"));
+        let (first, second) = (format!("{stem}.json"), format!("{stem}(1).json"));
+        let jsons = [(first.as_str(), a.as_str()), (second.as_str(), b.as_str())];
+        assert_eq!(sidecar(&a, jsons.into_iter()), Some(0));
+        assert_eq!(sidecar(&b, jsons.into_iter()), Some(1));
+    }
+
+    #[test]
+    fn one_bad_album_list_does_not_stop_the_rest() {
+        let dest = scratch("albums");
+        fs::create_dir_all(dest.join("Albums/Bad.txt")).unwrap();
+        let long = "é".repeat(300);
+        let albums: BTreeMap<String, Vec<String>> =
+            ["Bad", "Goa", long.as_str()].iter().map(|n| (n.to_string(), vec!["2019/a.jpg".to_string()])).collect();
+        for _ in 0..2 {
+            assert!(write_albums(&dest, &albums).is_err());
+        }
+        for name in ["Goa".to_string(), "é".repeat(75)] {
+            assert_eq!(fs::read_to_string(dest.join(format!("Albums/{name}.txt"))).unwrap(), "2019/a.jpg\n");
+        }
+        assert_eq!(fs::read_dir(dest.join("Albums")).unwrap().count(), 3);
+        let _ = fs::remove_dir_all(&dest);
+    }
+
+    #[test]
+    fn a_broken_zip_means_nothing_is_copied() {
+        let base = scratch("broken");
+        let good = base.join("takeout-001.zip");
+        fs::write(&good, zip::tests::build(&[("Takeout/Google Photos/Photos from 2019/a.jpg", 0, b"a", b"a")], false)).unwrap();
+        let bad = base.join("takeout-002.zip");
+        fs::write(&bad, "half a download").unwrap();
+        let dest = base.join("dest");
+        let sum = run(&[good, bad], &dest, &AtomicBool::new(false), &|_| {});
+        assert_eq!(sum.copied, 0);
+        assert!(!dest.exists());
+        assert!(sum.problems[0].contains("takeout-002.zip") && sum.problems[0].contains("Nothing was copied"), "{sum:?}");
+        let _ = fs::remove_dir_all(&base);
     }
 
     #[test]
