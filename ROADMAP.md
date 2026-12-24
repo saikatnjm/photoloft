@@ -55,6 +55,17 @@ that breaks it does not ship.
 - Basic non-destructive fixes: rotate, crop, auto fix, fill light, B&W, sepia.
 - `.picasa.ini` import. Export a copy.
 
+## Done since v0.1
+
+- [x] Delete to the system Trash, with Undo (Ctrl+Z).
+- [x] Slideshow with crossfade, and fullscreen.
+- [x] Zoom with mouse wheel or pinch, drag to pan.
+- [x] Batch export: resize, quality, rename.
+- [x] Backup to a USB drive, NAS or folder (v0.2 core): incremental, never deletes, automatic
+      when the drive is connected.
+- [x] Duplicate finder: exact copies and similar shots.
+- [x] Design pass with drawn line icons.
+
 ## Stage 2: the missing basics (v0.1.x)
 
 Goal: make the app feel finished before anything new is added.
@@ -68,7 +79,7 @@ Goal: make the app feel finished before anything new is added.
 - Open in file manager, copy path, open with another app.
 - Weight: no new dependencies.
 
-## Stage 3: back up anywhere (v0.2)
+## Stage 3: back up anywhere (v0.2, core done)
 
 Goal: losing photos is the one thing nobody forgives, so backup comes before everything else.
 The UI has to be obvious to someone who has never heard the word "sync".
@@ -105,11 +116,11 @@ Goal: find and arrange photos without moving files around.
 - **Timeline and calendar view:** by year, month and day, with a scrubber on the side.
 - **Move and copy** files between folders from inside the app, with a preview of what happens.
 - **Batch rename:** patterns using date, counter, camera and folder; preview before applying.
-- **Trash with undo:** deleting goes to the system trash or a Photoloft trash; restore any time.
+- **Trash with undo (done):** deleting goes to the system trash or a Photoloft trash; restore any time.
 - **Watch folders live:** new photos appear without a rescan, using system file events, not polling.
 - **External drives:** photos on an unplugged drive stay visible (thumbnails kept), marked
   offline, and come back when the drive does.
-- **Duplicates finder:** exact copies first, then near-duplicates; keep the best, trash the rest.
+- **Duplicates finder (done):** exact copies first, then near-duplicates; keep the best, trash the rest.
 - **Search with filters:** `camera:canon year:2021 tag:beach stars:>=4`.
 - Weight: all in the base app, built on the existing SQLite database.
 
@@ -134,9 +145,9 @@ Goal: open whatever is in the folder.
 
 Goal: looking at photos should be the nicest part of the app.
 
-- **Fullscreen** with hidden controls and smooth next/previous (neighbours preloaded).
-- **Zoom** to fit, fill, 100% and 1:1; pan by drag; zoom with wheel and pinch.
-- **Slideshow** with transitions, per-slide time, shuffle, loop, and music from a folder the
+- **Fullscreen (done)** with hidden controls and smooth next/previous (neighbours preloaded).
+- **Zoom (done: wheel, pinch, pan)** to fit, fill, 100% and 1:1; pan by drag; zoom with wheel and pinch.
+- **Slideshow (done: crossfade)** with transitions, per-slide time, shuffle, loop, and music from a folder the
   user picks.
 - **Compare** 2 to 4 photos side by side with linked zoom and pan; pick the best, reject the rest.
 - **Histogram** and clipping warnings.

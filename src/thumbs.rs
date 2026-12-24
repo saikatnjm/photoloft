@@ -86,6 +86,13 @@ fn cache_key(path: &Path, mtime: i64) -> String {
     format!("{h:016x}")
 }
 
+/// The thumbnail already made for this photo, if any: a 320 px JPEG that is far quicker to read
+/// than the photo itself (the duplicate finder compares these).
+pub fn cached(path: &Path, mtime: i64) -> Option<image::DynamicImage> {
+    let key = cache_key(path, mtime);
+    image::open(crate::paths::cache_dir().join("thumbs").join(&key[..2]).join(format!("{key}.jpg"))).ok()
+}
+
 fn thumbnail(cache: &Path, job: &Job) -> image::ImageResult<RgbaImage> {
     let key = cache_key(&job.path, job.mtime);
     let file = cache.join(&key[..2]).join(format!("{key}.jpg"));

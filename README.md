@@ -8,7 +8,7 @@ nothing uploaded anywhere. It's also a private Google Photos alternative: no clo
 one small native app for Windows, macOS and Linux.
 
 **Built in Rust.** Native and drawn with [egui](https://github.com/emilk/egui): no Electron, no
-WebView. About a 12 MB download, opens in under a second, and uses about 110 MB of memory.
+WebView. About a 13 MB download, opens in under a second, and uses about 110 MB of memory.
 
 It even reads the `.picasa.ini` files Picasa left in your folders, so years of stars, rotations,
 crops and fixes come back.

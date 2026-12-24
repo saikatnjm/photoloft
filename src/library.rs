@@ -2,7 +2,7 @@
 //! where they are; scanning runs on its own thread and commits in small batches, so the window
 //! never waits on it.
 use crate::{edits::Edits, picasa};
-use rusqlite::{params, Connection};
+use rusqlite::{OptionalExtension, params, Connection};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::Read;
@@ -140,6 +140,30 @@ impl Library {
     pub fn set_star(&self, id: i64, star: bool) -> rusqlite::Result<()> {
         self.conn.execute("UPDATE photos SET star = ?1 WHERE id = ?2", params![star, id])?;
         Ok(())
+    }
+
+    /// Drops a photo from the library (after it went to the Trash).
+    pub fn forget(&self, id: i64) -> rusqlite::Result<()> {
+        self.conn.execute("DELETE FROM photos WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+
+    /// Puts a forgotten photo back as it was: star and edits, and its old id unless a scan gave that id
+    /// to another photo meanwhile. Returns the id it has now (Undo).
+    pub fn put_back(&self, p: &Photo) -> rusqlite::Result<i64> {
+        let taken: Option<String> =
+            self.conn.query_row("SELECT path FROM photos WHERE id = ?1", params![p.id], |r| r.get(0)).optional()?;
+        let path = p.path.to_string_lossy();
+        let id = match taken {
+            Some(other) if other != path => None,
+            _ => Some(p.id),
+        };
+        self.conn.execute(
+            "INSERT OR REPLACE INTO photos(id, path, folder, name, mtime, size, taken, star, edits, ctime)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            params![id, path, p.folder, p.name, p.mtime, p.size, p.taken, p.star, p.edits.encode(), p.ctime],
+        )?;
+        Ok(id.unwrap_or_else(|| self.conn.last_insert_rowid()))
     }
 
     pub fn set_edits(&self, id: i64, edits: &Edits) -> rusqlite::Result<()> {

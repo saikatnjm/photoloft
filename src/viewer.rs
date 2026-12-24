@@ -2,14 +2,15 @@
 //! the window shows the thumbnail until the full picture is ready.
 use crate::edits::{clean_crop, rotate_rect, unrotate_rect, Edits, Tone};
 use crate::library::{pretty_date, Photo};
-use crate::{paths, theme, thumbs::load_oriented};
+use crate::icons::{self, Icon};
+use crate::{slideshow, theme, thumbs::load_oriented};
 use eframe::egui::{
-    self, pos2, vec2, Align, Align2, Button, Color32, ColorImage, CursorIcon, FontId, Frame, Key, Layout, Margin,
+    self, pos2, vec2, Align, Align2, Color32, ColorImage, CursorIcon, FontId, Frame, Key, Layout, Margin,
     Pos2, Rect, RichText, Sense, Slider, Stroke, StrokeKind, TextureHandle, TextureOptions,
 };
-use image::codecs::jpeg::JpegEncoder;
-use image::{imageops::FilterType, DynamicImage, RgbaImage};
-use std::path::{Path, PathBuf};
+use image::{imageops::FilterType, RgbaImage};
+use std::path::PathBuf;
+use std::time::Instant;
 use std::sync::mpsc::{channel, Receiver, TryRecvError};
 use std::sync::Arc;
 
@@ -23,6 +24,11 @@ pub enum Action {
     Next,
     Star,
     Export,
+    /// Toggle real window fullscreen.
+    Fullscreen,
+    Slideshow,
+    /// Move this photo to the Trash (same as the Delete key).
+    Trash,
     /// New edits; `commit`: save them (false while a slider is still being dragged).
     Edit(Edits, bool),
 }
@@ -46,6 +52,8 @@ pub struct Viewer {
     zoom: f32,
     /// How far the zoomed photo is moved from the centre, in points.
     pan: egui::Vec2,
+    /// When the mouse last moved (fullscreen shows its controls for a moment after).
+    pub last_move: Instant,
 }
 
 impl Viewer {
@@ -99,6 +107,46 @@ impl Viewer {
         }
     }
 
+    /// Fullscreen: previous / next / exit that appear when the mouse moves and fade after ~2 s.
+    fn fullscreen_controls(&mut self, ctx: &egui::Context, pos: Option<usize>, total: usize, act: &mut Action) {
+        let alpha = slideshow::overlay_alpha(ctx, self.last_move);
+        if alpha == 0.0 {
+            ctx.set_cursor_icon(CursorIcon::None);
+            return;
+        }
+        let area = egui::Area::new(egui::Id::NULL.with("viewer_fs_controls"))
+            .order(egui::Order::Foreground)
+            .anchor(Align2::CENTER_BOTTOM, vec2(0.0, -28.0))
+            .show(ctx, |ui| {
+                ui.set_opacity(alpha);
+                Frame::new().fill(Color32::from_black_alpha(190)).corner_radius(theme::PILL).inner_margin(Margin::symmetric(8, 6)).show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = theme::S1;
+                        let prev = ui.add_enabled_ui(pos.is_some_and(|p| p > 0), |ui| icons::icon_button(ui, Icon::ChevronLeft, "Previous photo (←)"));
+                        if prev.inner.clicked() {
+                            *act = Action::Prev;
+                        }
+                        if let Some(p) = pos {
+                            ui.add_space(theme::S1);
+                            ui.label(RichText::new(format!("{} of {}", p + 1, total)).size(12.5).color(theme::MUTED));
+                            ui.add_space(theme::S1);
+                        }
+                        let next = ui.add_enabled_ui(pos.is_some_and(|p| p + 1 < total), |ui| icons::icon_button(ui, Icon::ChevronRight, "Next photo (→)"));
+                        if next.inner.clicked() {
+                            *act = Action::Next;
+                        }
+                        icons::toolbar_separator(ui);
+                        if icons::icon_button(ui, Icon::FullscreenExit, "Exit fullscreen (Esc)").clicked() {
+                            *act = Action::Fullscreen;
+                        }
+                    });
+                });
+            });
+        if ctx.input(|i| i.pointer.hover_pos()).is_some_and(|p| area.response.rect.contains(p)) {
+            self.last_move = Instant::now(); // stays up while the mouse rests on it
+        }
+    }
+
     pub fn open(id: i64, path: PathBuf, ctx: &egui::Context) -> Self {
         let (tx, rx) = channel();
         let ctx = ctx.clone();
@@ -114,7 +162,7 @@ impl Viewer {
             let _ = tx.send(result);
             ctx.request_repaint();
         });
-        Self { id, base: None, load_rx: Some(rx), render_rx: None, shown: None, tex: None, error: None, crop: None, zoom: 1.0, pan: egui::Vec2::ZERO }
+        Self { id, base: None, load_rx: Some(rx), render_rx: None, shown: None, tex: None, error: None, crop: None, zoom: 1.0, pan: egui::Vec2::ZERO, last_move: Instant::now() }
     }
 
     /// What should be on screen: while cropping, the whole picture (with the other edits).
@@ -181,19 +229,26 @@ impl Viewer {
         thumb: Option<&TextureHandle>,
         pos: Option<usize>,
         total: usize,
+        fullscreen: bool,
     ) -> Action {
         let mut act = Action::None;
         let ctx = ui.ctx().clone();
         if ctx.memory(|m| m.focused().is_none()) {
             let cropping = self.crop.is_some();
-            let (esc, left, right) =
-                ctx.input(|i| (i.key_pressed(Key::Escape), i.key_pressed(Key::ArrowLeft), i.key_pressed(Key::ArrowRight)));
+            let (esc, left, right, f) = ctx.input(|i| {
+                (i.key_pressed(Key::Escape), i.key_pressed(Key::ArrowLeft), i.key_pressed(Key::ArrowRight), i.key_pressed(Key::F) && i.modifiers.is_none())
+            });
             if esc {
                 if cropping {
                     self.crop = None;
+                } else if fullscreen {
+                    act = Action::Fullscreen; // Esc leaves fullscreen first
                 } else {
                     act = Action::Close;
                 }
+            }
+            if f && !cropping {
+                act = Action::Fullscreen;
             }
             if !cropping && left {
                 act = Action::Prev;
@@ -203,153 +258,203 @@ impl Viewer {
             }
         }
 
-        // top bar: back, name, star, previous / next
-        egui::Panel::top("viewer_top")
-            .frame(Frame::new().fill(theme::PANEL).inner_margin(Margin::symmetric(12, 8)))
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    if ui.button("Back to library").clicked() {
-                        act = Action::Close;
-                    }
-                    ui.add_space(6.0);
-                    ui.label(RichText::new(&photo.name).strong());
-                    ui.label(theme::muted(pretty_date(&photo.taken)));
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let has_next = pos.is_some_and(|p| p + 1 < total);
-                        let has_prev = pos.is_some_and(|p| p > 0);
-                        if ui.add_enabled(has_next, Button::new("Next")).clicked() {
-                            act = Action::Next;
-                        }
-                        if let Some(p) = pos {
-                            ui.label(theme::muted(format!("{} of {}", p + 1, total)));
-                        }
-                        if ui.add_enabled(has_prev, Button::new("Previous")).clicked() {
-                            act = Action::Prev;
-                        }
-                        ui.add_space(10.0);
-                        let star = if photo.star {
-                            RichText::new("Starred").color(theme::ACCENT)
-                        } else {
-                            RichText::new("Star")
-                        };
-                        if ui.button(star).on_hover_text("Star your favourites (S)").clicked() {
-                            act = Action::Star;
-                        }
-                    });
-                });
-            });
-
+        if slideshow::pointer_active(&ctx) {
+            self.last_move = Instant::now();
+        }
         let mut e = photo.edits.clone();
         let mut changed = false;
         let mut commit = true;
-        egui::Panel::right("viewer_fixes")
-            .resizable(false)
-            .exact_size(236.0)
-            .frame(Frame::new().fill(theme::PANEL).inner_margin(Margin::same(14)))
-            .show(ui, |ui| {
-                ui.label(RichText::new("Basic fixes").heading().color(theme::ACCENT));
-                ui.add_space(6.0);
-                let cropping = self.crop.is_some();
-                ui.add_enabled_ui(!cropping, |ui| {
+        let cropping = self.crop.is_some();
+        // Top bar: back and name on the left; photo actions, then previous / next on the right.
+        if !fullscreen {
+            egui::Panel::top("viewer_top")
+                .frame(Frame::new().fill(theme::PANEL).inner_margin(theme::BAR_MARGIN))
+                .show(ui, |ui| {
+                    let compact = ui.available_width() < 1000.0;
                     ui.horizontal(|ui| {
-                        if ui.button("Rotate left").clicked() {
-                            e.rot = (e.rot + 3) % 4;
-                            changed = true;
+                        if icons::icon_button(ui, Icon::ArrowLeft, "Back to library (Esc)").clicked() {
+                            act = Action::Close;
                         }
-                        if ui.button("Rotate right").clicked() {
-                            e.rot = (e.rot + 1) % 4;
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let has_next = pos.is_some_and(|p| p + 1 < total);
+                            let has_prev = pos.is_some_and(|p| p > 0);
+                            if ui.add_enabled_ui(has_next, |ui| icons::icon_button(ui, Icon::ChevronRight, "Next photo (→)")).inner.clicked() {
+                                act = Action::Next;
+                            }
+                            if let Some(p) = pos {
+                                ui.label(theme::muted(format!("{} of {}", p + 1, total)));
+                            }
+                            if ui.add_enabled_ui(has_prev, |ui| icons::icon_button(ui, Icon::ChevronLeft, "Previous photo (←)")).inner.clicked() {
+                                act = Action::Prev;
+                            }
+                            icons::toolbar_separator(ui);
+                            let k = icons::Kind::Secondary;
+                            if icons::adaptive_button(ui, Icon::Trash, "Trash", "Move to Trash (Delete) · Undo with Ctrl+Z", compact, k).clicked() {
+                                act = Action::Trash;
+                            }
+                            let export_tip = "Save the edited photo to Pictures/Photoloft Exports";
+                            if icons::adaptive_button(ui, Icon::Export, "Export", export_tip, compact, icons::Kind::Primary).clicked() {
+                                act = Action::Export;
+                            }
+                            if icons::adaptive_button(ui, Icon::Play, "Slideshow", "Play these photos full screen", compact, k).clicked() {
+                                act = Action::Slideshow;
+                            }
+                            icons::toolbar_separator(ui);
+                            if icons::icon_button(ui, Icon::FullscreenEnter, "Fullscreen: photo only (F)").clicked() {
+                                act = Action::Fullscreen;
+                            }
+                            ui.add_enabled_ui(!cropping, |ui| {
+                                if icons::icon_button(ui, Icon::RotateRight, "Rotate right").clicked() {
+                                    e.rot = (e.rot + 1) % 4;
+                                    changed = true;
+                                }
+                                if icons::icon_button(ui, Icon::RotateLeft, "Rotate left").clicked() {
+                                    e.rot = (e.rot + 3) % 4;
+                                    changed = true;
+                                }
+                            });
+                            let (star_icon, star_tip) = if photo.star {
+                                (Icon::StarFilled, "Starred: click to remove the star (S)")
+                            } else {
+                                (Icon::Star, "Star your favourites (S)")
+                            };
+                            if icons::icon_toggle(ui, star_icon, photo.star, star_tip).clicked() {
+                                act = Action::Star;
+                            }
+                            // The name takes what is left, cut short with "…" if needed.
+                            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                                ui.add_space(theme::S1);
+                                ui.add(egui::Label::new(RichText::new(&photo.name).size(14.0).strong()).truncate())
+                                    .on_hover_text(&photo.name);
+                                ui.add(egui::Label::new(theme::muted(pretty_date(&photo.taken))).truncate());
+                            });
+                        });
+                    });
+                });
+        }
+
+        if !fullscreen {
+            egui::Panel::right("viewer_fixes")
+                .resizable(false)
+                .exact_size(236.0)
+                .frame(Frame::new().fill(theme::PANEL).inner_margin(Margin { left: 16, right: 16, top: 16, bottom: 16 }))
+                .show(ui, |ui| {
+                    ui.label(RichText::new("Basic fixes").size(17.0).strong());
+                    ui.add_space(theme::S3);
+                    let full = ui.available_width();
+                    ui.add_enabled_ui(!cropping, |ui| {
+                        let kind = if e.auto { icons::Kind::Toggled } else { icons::Kind::Secondary };
+                        let lucky = icons::button_sized(ui, Some(Icon::Sparkle), "I'm Feeling Lucky", kind, full)
+                            .on_hover_text("One click: fixes brightness, contrast and colour");
+                        if lucky.clicked() {
+                            e.auto = !e.auto;
                             changed = true;
                         }
                     });
-                    let lucky = ui
-                        .add_sized([ui.available_width(), 30.0], Button::selectable(e.auto, "I'm Feeling Lucky"))
-                        .on_hover_text("One click: fixes brightness, contrast and colour");
-                    if lucky.clicked() {
-                        e.auto = !e.auto;
-                        changed = true;
-                    }
-                });
 
-                ui.add_space(4.0);
-                let (mut start_crop, mut apply_crop, mut cancel_crop) = (false, false, false);
-                match &self.crop {
-                    None => {
-                        ui.horizontal(|ui| {
-                            start_crop = ui.button("Crop").clicked();
-                            if e.crop.is_some() && ui.button("Remove crop").clicked() {
-                                e.crop = None;
-                                changed = true;
-                            }
-                        });
-                    }
-                    Some(c) => {
-                        ui.label(theme::muted("Drag on the photo to pick the part to keep."));
-                        ui.horizontal(|ui| {
-                            apply_crop = ui.add_enabled(c.rect.is_some(), Button::new("Apply crop")).clicked();
-                            cancel_crop = ui.button("Cancel").clicked();
-                        });
-                    }
-                }
-                if start_crop {
-                    self.crop = Some(Crop { start: None, rect: e.crop.map(|c| rotate_rect(c, e.rot)) });
-                }
-                if apply_crop {
-                    if let Some(r) = self.crop.as_ref().and_then(|c| c.rect) {
-                        e.crop = Some(clean_crop(unrotate_rect(r, e.rot)));
-                        changed = true;
-                    }
-                    self.crop = None;
-                }
-                if cancel_crop {
-                    self.crop = None;
-                }
-
-                ui.add_space(10.0);
-                ui.label(theme::muted("FILL LIGHT"));
-                ui.spacing_mut().slider_width = ui.available_width();
-                let slider = ui.add(Slider::new(&mut e.light, 0.0..=1.0).show_value(false));
-                if slider.changed() {
-                    changed = true;
-                    commit = !slider.dragged();
-                }
-                if slider.drag_stopped() {
-                    changed = true;
-                    commit = true;
-                }
-
-                ui.add_space(10.0);
-                ui.label(theme::muted("EFFECTS"));
-                ui.horizontal_wrapped(|ui| {
-                    for (tone, label) in [(Tone::Color, "Colour"), (Tone::Bw, "Black & white"), (Tone::Sepia, "Sepia")] {
-                        if ui.add(Button::selectable(e.tone == tone, label)).clicked() && e.tone != tone {
-                            e.tone = tone;
-                            changed = true;
+                    ui.add_space(theme::S2);
+                    let (mut start_crop, mut apply_crop, mut cancel_crop) = (false, false, false);
+                    match &self.crop {
+                        None => {
+                            ui.horizontal(|ui| {
+                                let w = if e.crop.is_some() { (full - theme::S2) / 2.0 } else { full };
+                                start_crop = icons::button_sized(ui, Some(Icon::Crop), "Crop", icons::Kind::Secondary, w).clicked();
+                                if e.crop.is_some()
+                                    && icons::button_sized(ui, Some(Icon::Close), "Uncrop", icons::Kind::Secondary, w)
+                                        .on_hover_text("Remove the crop")
+                                        .clicked()
+                                {
+                                    e.crop = None;
+                                    changed = true;
+                                }
+                            });
+                        }
+                        Some(c) => {
+                            ui.label(theme::muted("Drag on the photo to pick the part to keep."));
+                            ui.add_space(theme::S1);
+                            ui.horizontal(|ui| {
+                                let w = (full - theme::S2) / 2.0;
+                                cancel_crop = icons::button_sized(ui, None, "Cancel", icons::Kind::Secondary, w).on_hover_text("Esc").clicked();
+                                apply_crop = ui
+                                    .add_enabled_ui(c.rect.is_some(), |ui| icons::button_sized(ui, Some(Icon::Check), "Apply", icons::Kind::Toggled, w))
+                                    .inner
+                                    .clicked();
+                            });
                         }
                     }
+                    if start_crop {
+                        self.crop = Some(Crop { start: None, rect: e.crop.map(|c| rotate_rect(c, e.rot)) });
+                    }
+                    if apply_crop {
+                        if let Some(r) = self.crop.as_ref().and_then(|c| c.rect) {
+                            e.crop = Some(clean_crop(unrotate_rect(r, e.rot)));
+                            changed = true;
+                        }
+                        self.crop = None;
+                    }
+                    if cancel_crop {
+                        self.crop = None;
+                    }
+
+                    ui.add_space(theme::S4);
+                    ui.horizontal(|ui| {
+                        let (r, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
+                        icons::paint(ui.painter(), r, Icon::Sun, theme::MUTED);
+                        ui.label(theme::section("Fill light"));
+                    });
+                    ui.spacing_mut().slider_width = ui.available_width();
+                    ui.spacing_mut().interact_size.y = 24.0;
+                    ui.visuals_mut().selection.bg_fill = theme::ACCENT_DEEP; // the slider's filled part
+                    let slider = ui.add(Slider::new(&mut e.light, 0.0..=1.0).show_value(false).handle_shape(egui::style::HandleShape::Circle))
+                        .on_hover_text("Brightens the shadows");
+                    if slider.changed() {
+                        changed = true;
+                        commit = !slider.dragged();
+                    }
+                    if slider.drag_stopped() {
+                        changed = true;
+                        commit = true;
+                    }
+
+                    ui.add_space(theme::S4);
+                    ui.label(theme::section("Effects"));
+                    ui.add_space(theme::S1);
+                    // A segmented control: three equal parts, the chosen one coral.
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = theme::S1;
+                        let w = (full - theme::S1 * 2.0) / 3.0;
+                        for (tone, label, tip) in [(Tone::Color, "Colour", "Colour"), (Tone::Bw, "B & W", "Black & white"), (Tone::Sepia, "Sepia", "Sepia")] {
+                            let kind = if e.tone == tone { icons::Kind::Toggled } else { icons::Kind::Secondary };
+                            if icons::button_sized(ui, None, label, kind, w).on_hover_text(tip).clicked() && e.tone != tone {
+                                e.tone = tone;
+                                changed = true;
+                            }
+                        }
+                    });
+
+                    ui.add_space(theme::S4);
+                    let (line, _) = ui.allocate_exact_size(vec2(full, 1.0), Sense::hover());
+                    ui.painter().hline(line.x_range(), line.center().y, Stroke::new(1.0, theme::LINE));
+                    ui.add_space(theme::S3);
+                    let undo = ui.add_enabled_ui(!e.is_empty(), |ui| icons::button_sized(ui, Some(Icon::Undo), "Undo all edits", icons::Kind::Secondary, full));
+                    if undo.inner.clicked() {
+                        e = Edits::default();
+                        self.crop = None;
+                        changed = true;
+                    }
+                    ui.add_space(theme::S3);
+                    ui.label(theme::muted("Edits live in Photoloft. Your original file is never changed."));
                 });
+        }
 
-                ui.add_space(14.0);
-                ui.separator();
-                ui.add_space(6.0);
-                if ui.add_enabled(!e.is_empty(), Button::new("Undo all edits")).clicked() {
-                    e = Edits::default();
-                    self.crop = None;
-                    changed = true;
-                }
-                if ui.button("Export a copy").on_hover_text("Saves the edited photo to Pictures/Photoloft Exports").clicked() {
-                    act = Action::Export;
-                }
-                ui.add_space(8.0);
-                ui.label(theme::muted("Edits live in Photoloft. Your original file is never changed."));
-            });
-
-        egui::CentralPanel::default().frame(Frame::new().fill(theme::BG)).show(ui, |ui| {
-            let area = ui.max_rect().shrink(18.0);
+        let (bg, pad) = if fullscreen { (Color32::BLACK, 0.0) } else { (theme::BG, 18.0) };
+        egui::CentralPanel::default().frame(Frame::new().fill(bg)).show(ui, |ui| {
+            let area = ui.max_rect().shrink(pad);
             if let Some(err) = &self.error {
                 ui.painter().text(
                     area.center(),
                     Align2::CENTER_CENTER,
-                    format!("This photo can't be opened.\n{err}"),
+                    format!("This photo can't be opened.\n{err}\n\nPress Esc to go back."),
                     FontId::proportional(15.0),
                     theme::MUTED,
                 );
@@ -371,7 +476,7 @@ impl Viewer {
             }
             let r = Rect::from_center_size(area.center() + self.pan, size * fit * self.zoom);
             let full = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
-            ui.painter().with_clip_rect(area.expand(18.0)).image(tex.id(), r, full, Color32::WHITE);
+            ui.painter().with_clip_rect(area.expand(pad)).image(tex.id(), r, full, Color32::WHITE);
             if self.zoom > 1.001 {
                 let text = format!("{:.1}×  ·  double-click to fit", self.zoom);
                 let at = area.right_bottom() - vec2(8.0, 8.0);
@@ -422,29 +527,12 @@ impl Viewer {
             }
         });
 
+        if fullscreen {
+            self.fullscreen_controls(&ctx, pos, total, &mut act);
+        }
         if changed {
             act = Action::Edit(e, commit);
         }
         act
     }
-}
-
-/// Saves the edited photo, full size, as a new JPEG in the exports folder.
-pub fn export(path: &Path, edits: &Edits) -> Result<PathBuf, String> {
-    let img = load_oriented(path).map_err(|e| e.to_string())?.to_rgba8();
-    let out = DynamicImage::ImageRgba8(edits.apply(img)).to_rgb8();
-    let dir = paths::export_dir();
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let stem = path.file_stem().map_or("photo".into(), |s| s.to_string_lossy().into_owned());
-    let mut target = dir.join(format!("{stem}.jpg"));
-    let mut n = 1;
-    while target.exists() {
-        target = dir.join(format!("{stem} ({n}).jpg"));
-        n += 1;
-    }
-    let file = std::fs::File::create(&target).map_err(|e| e.to_string())?;
-    JpegEncoder::new_with_quality(std::io::BufWriter::new(file), 92)
-        .encode_image(&out)
-        .map_err(|e| e.to_string())?;
-    Ok(target)
 }

@@ -1,0 +1,796 @@
+//! Backing up the library to a drive, a network share or any folder.
+//!
+//! Layout: `<dest>/Photoloft Backup/<folder name>/<path inside that folder>`, plus the library
+//! (stars and edits). Only new and changed photos are copied, on a thread of its own with progress
+//! and Cancel. Nothing is ever deleted there, a newer file there is never replaced, and originals
+//! are only read.
+use crate::export::header;
+use crate::icons::{self, Icon, Kind};
+use crate::library::{Library, Photo};
+use crate::{paths, theme};
+use eframe::egui::{self, vec2, Align, Align2, Color32, Label, Layout, RichText, Sense, TextEdit};
+use std::collections::{BTreeSet, HashSet};
+use std::fs::{self, File};
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc::{channel, Receiver};
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+/// The one folder Photoloft makes at the destination.
+const FOLDER: &str = "Photoloft Backup";
+const LIBRARY: &str = "photoloft-library.db";
+const PREVIOUS: &str = "photoloft-library-previous.db";
+/// FAT drives keep times to 2 seconds only.
+const SLACK: Duration = Duration::from_secs(2);
+const DAY: u64 = 86_400;
+/// How often automatic backup looks for the drive.
+const CHECK: Duration = Duration::from_secs(300);
+
+// ---------------------------------------------------------------- pure rules
+
+/// The name each library folder gets in the backup. Names given before are kept (even for folders
+/// no longer watched), so two folders never end up sharing one; repeats become "Pictures (2)".
+fn folder_names(roots: &[String], saved: &[(String, String)]) -> Vec<(String, String)> {
+    let mut names = saved.to_vec();
+    let mut taken: HashSet<String> = names.iter().map(|(_, n)| n.to_lowercase()).collect();
+    taken.insert(LIBRARY.to_string());
+    taken.insert(PREVIOUS.to_string());
+    for root in roots {
+        if names.iter().any(|(r, _)| r == root) {
+            continue;
+        }
+        let base = Path::new(root).file_name().map_or("Drive".into(), |n| n.to_string_lossy().into_owned());
+        let mut name = base.clone();
+        let mut n = 2;
+        while !taken.insert(name.to_lowercase()) {
+            name = format!("{base} ({n})");
+            n += 1;
+        }
+        names.push((root.clone(), name));
+    }
+    names
+}
+
+/// Where a file goes inside the backup folder. A folder watched inside another one counts as
+/// part of the outer one.
+fn relative(file: &Path, roots: &[String], names: &[(String, String)]) -> Option<PathBuf> {
+    let root = roots.iter().filter(|r| file.starts_with(r)).min_by_key(|r| Path::new(r).components().count())?;
+    let name = &names.iter().find(|(r, _)| r == root)?.1;
+    Some(Path::new(name).join(file.strip_prefix(root).ok()?))
+}
+
+/// Copy, or leave what is there? Sizes and modified times of the original and of the backup.
+fn needs_copy(source: (u64, SystemTime), backup: Option<(u64, SystemTime)>) -> bool {
+    let Some((size, time)) = backup else { return true };
+    if time > source.1 + SLACK {
+        return false; // newer there: never replaced
+    }
+    let older = time + SLACK < source.1;
+    older || size != source.0
+}
+
+/// A path as it really is (links followed), even if its last parts do not exist yet.
+fn real(path: &Path) -> PathBuf {
+    for base in path.ancestors() {
+        if let Ok(found) = fs::canonicalize(base) {
+            return found.join(path.strip_prefix(base).unwrap_or(Path::new("")));
+        }
+    }
+    path.to_path_buf()
+}
+
+/// Would this destination back the library up into itself? macOS and Windows ignore letter case
+/// in paths, so the check does too there.
+fn inside_library(dest: &Path, roots: &[String]) -> bool {
+    let fold = |p: PathBuf| if cfg!(any(target_os = "macos", windows)) { PathBuf::from(p.to_string_lossy().to_lowercase()) } else { p };
+    let (dest, backup) = (fold(real(dest)), fold(real(&dest.join(FOLDER))));
+    roots.iter().map(|r| fold(real(Path::new(r)))).any(|r| dest.starts_with(&r) || backup.starts_with(&r) || r.starts_with(&backup))
+}
+
+/// Which drive a folder is on (Unix); a different answer mid-backup means the drive went away.
+#[cfg(unix)]
+fn drive_of(path: &Path) -> Option<u64> {
+    use std::os::unix::fs::MetadataExt;
+    fs::metadata(path).ok().map(|m| m.dev())
+}
+#[cfg(not(unix))]
+fn drive_of(path: &Path) -> Option<u64> {
+    path.is_dir().then_some(0)
+}
+
+/// An empty mount point: a folder where drives get plugged in (`/media/you/USB`, `/mnt/nas`,
+/// `/Volumes/…`) that is still on the system disk, so the drive isn't really there.
+fn unplugged_mount(path: &Path) -> bool {
+    let spot = ["/media/", "/run/media/", "/mnt/", "/Volumes/"].iter().any(|m| path.starts_with(m));
+    spot && cfg!(unix) && drive_of(path).is_some() && drive_of(path) == drive_of(Path::new("/"))
+}
+
+/// On drives that ignore letter case (most USB sticks, Windows and Mac disks, network shares),
+/// `IMG.JPG` and `img.jpg` would land on one file: later ones get " (2)", " (3)"…
+fn keep_apart(files: &mut [(PathBuf, PathBuf)]) {
+    let mut seen = HashSet::new();
+    for (_, rel) in files.iter_mut() {
+        if seen.insert(rel.to_string_lossy().to_lowercase()) {
+            continue;
+        }
+        let stem = rel.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+        let ext = rel.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
+        for n in 2.. {
+            let other = rel.with_file_name(format!("{stem} ({n}){ext}"));
+            if seen.insert(other.to_string_lossy().to_lowercase()) {
+                *rel = other;
+                break;
+            }
+        }
+    }
+}
+
+/// `3412` as `3,412`.
+fn count(n: usize) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
+fn plural(n: usize, one: &str) -> String {
+    format!("{} {one}{}", count(n), if n == 1 { "" } else { "s" })
+}
+
+/// "3 hours ago".
+fn ago(secs: u64) -> String {
+    match secs {
+        0..=59 => "just now".into(),
+        60..=3599 => format!("{} ago", plural((secs / 60) as usize, "minute")),
+        3600..=86_399 => format!("{} ago", plural((secs / 3600) as usize, "hour")),
+        _ => format!("{} ago", plural((secs / DAY) as usize, "day")),
+    }
+}
+
+fn now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+/// The typed destination as a full folder path (`~` allowed).
+fn folder_path(raw: &str) -> Option<PathBuf> {
+    let raw = raw.trim();
+    let path = match raw.strip_prefix('~') {
+        Some(rest) => paths::home().join(rest.trim_start_matches(['/', '\\'])),
+        None => PathBuf::from(raw),
+    };
+    path.is_absolute().then_some(path)
+}
+
+// ---------------------------------------------------------------- copying
+
+/// Everything one backup needs.
+struct Plan {
+    /// (original, path inside the backup folder), photos first.
+    files: Vec<(PathBuf, PathBuf)>,
+    /// How many of `files` are photos (the rest are Picasa's notes).
+    photos: usize,
+    dest: PathBuf,
+    db: PathBuf,
+}
+
+/// How a backup ended.
+#[derive(Default)]
+struct Summary {
+    copied: usize,
+    there: usize,
+    failed: usize,
+    first_error: Option<String>,
+    /// Why it gave up early ("The drive is full").
+    stopped: Option<&'static str>,
+    cancelled: bool,
+    library_error: Option<String>,
+    dest: PathBuf,
+}
+
+impl Summary {
+    /// One line for the status bar and the Backup window.
+    fn message(&self) -> String {
+        let done = plural(self.copied, "photo");
+        if let Some(why) = self.stopped {
+            return format!("{why}. Backed up {done} before stopping.");
+        }
+        if self.cancelled {
+            return format!("Backup cancelled after {done}");
+        }
+        let mut m = format!("Backed up {} to {}", plural(self.copied, "new photo"), self.dest.display());
+        if self.there > 0 {
+            m += &format!(" ({} already there)", count(self.there));
+        }
+        if let Some(e) = &self.first_error {
+            m += &format!(" · {} could not be copied ({e})", plural(self.failed, "file"));
+        }
+        if let Some(e) = &self.library_error {
+            m += &format!(" · stars and edits were not saved ({e})");
+        }
+        m
+    }
+
+    /// Did it get far enough to count as the last backup?
+    fn worked(&self) -> bool {
+        self.stopped.is_none() && !self.cancelled && (self.failed == 0 || self.copied + self.there > 0)
+    }
+}
+
+/// Copies one file if the backup needs it (`Ok(true)` if it did): to a temporary name first, so a
+/// half-written photo never carries the real one, with the original's modified time.
+fn copy_file(source: &Path, target: &Path, cancel: &AtomicBool) -> io::Result<bool> {
+    let meta = fs::metadata(source)?;
+    let time = meta.modified()?;
+    let there = fs::metadata(target).ok().and_then(|m| Some((m.len(), m.modified().ok()?)));
+    if !needs_copy((meta.len(), time), there) {
+        return Ok(false);
+    }
+    let dir = target.parent().ok_or(io::ErrorKind::InvalidInput)?;
+    fs::create_dir_all(dir)?;
+    let mut name = target.file_name().unwrap_or_default().to_os_string();
+    name.push(".photoloft-part");
+    let part = target.with_file_name(name);
+    let written = (|| {
+        use std::io::{Read, Write};
+        let mut from = File::open(source)?;
+        let mut to = File::create(&part)?;
+        // In pieces, so Cancel stops a big video at once instead of after it.
+        let mut buf = vec![0u8; 1 << 20];
+        loop {
+            if cancel.load(Ordering::Relaxed) {
+                return Err(io::Error::from(io::ErrorKind::Interrupted));
+            }
+            let n = from.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            to.write_all(&buf[..n])?;
+        }
+        // Some network shares refuse to set times; the copy is still good.
+        let _ = to.set_modified(time);
+        to.sync_all()?;
+        fs::rename(&part, target)
+    })();
+    if written.is_err() {
+        let _ = fs::remove_file(&part);
+    }
+    written.map(|()| true)
+}
+
+/// A consistent copy of the library, stars and edits included.
+fn save_library(db: &Path, dir: &Path) -> Result<(), rusqlite::Error> {
+    let part = dir.join(format!("{LIBRARY}.photoloft-part"));
+    let _ = fs::remove_file(&part);
+    let quoted = part.to_string_lossy().replace('\'', "''");
+    let conn = rusqlite::Connection::open(db)?;
+    conn.execute_batch(&format!("PRAGMA busy_timeout=3000; VACUUM INTO '{quoted}'"))?;
+    let io = |e: io::Error| rusqlite::Error::ToSqlConversionFailure(Box::new(e));
+    // On the disk for real before it replaces anything, so pulling the drive can't leave a broken copy.
+    File::open(&part).and_then(|f| f.sync_all()).map_err(io)?;
+    // The one before is kept: a fresh install or a second computer never wipes the only copy of
+    // your stars and edits.
+    let current = dir.join(LIBRARY);
+    if current.is_file() {
+        let _ = fs::rename(&current, dir.join(PREVIOUS));
+    }
+    fs::rename(&part, current).map_err(io)
+}
+
+fn disk_full(e: &io::Error) -> bool {
+    matches!(e.kind(), io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded)
+}
+
+/// The whole backup, on the calling thread. `step` hears how many photos are done.
+fn run(plan: &Plan, cancel: &AtomicBool, step: &dyn Fn(usize)) -> Summary {
+    const GONE: &str = "The drive was disconnected";
+    const FULL: &str = "The drive is full";
+    let mut s = Summary { dest: plan.dest.clone(), ..Summary::default() };
+    let root = plan.dest.join(FOLDER);
+    // The drive it started on; an unplugged drive leaves its folder behind on the system disk.
+    let drive = drive_of(&plan.dest);
+    let gone = || drive.is_none() || drive_of(&plan.dest) != drive || unplugged_mount(&plan.dest);
+    for (i, (source, rel)) in plan.files.iter().enumerate() {
+        if cancel.load(Ordering::Relaxed) {
+            s.cancelled = true;
+            return s;
+        }
+        // Never make folders where an unplugged drive used to be.
+        if gone() {
+            s.stopped = Some(GONE);
+            return s;
+        }
+        let photo = i < plan.photos;
+        match copy_file(source, &root.join(rel), cancel) {
+            Ok(true) if photo => s.copied += 1,
+            Ok(false) if photo => s.there += 1,
+            Ok(_) => {}
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {
+                s.cancelled = true;
+                return s;
+            }
+            Err(e) if disk_full(&e) => {
+                s.stopped = Some(FULL);
+                return s;
+            }
+            Err(e) => {
+                s.failed += 1;
+                let name = source.file_name().unwrap_or_default().to_string_lossy();
+                s.first_error.get_or_insert(format!("{name}: {e}"));
+            }
+        }
+        if photo {
+            step(i + 1);
+        }
+    }
+    if gone() {
+        s.stopped = Some(GONE);
+    } else if let Err(e) = fs::create_dir_all(&root).map_err(|e| e.to_string()).and_then(|()| save_library(&plan.db, &root).map_err(|e| e.to_string())) {
+        if e.contains("disk is full") {
+            s.stopped = Some(FULL);
+        } else {
+            s.library_error = Some(e);
+        }
+    }
+    s
+}
+
+/// A backup running on its own thread.
+struct Running {
+    total: usize,
+    done: Arc<AtomicUsize>,
+    cancel: Arc<AtomicBool>,
+    rx: Receiver<Summary>,
+}
+
+impl Running {
+    fn start(ctx: &egui::Context, plan: Plan) -> Self {
+        let total = plan.photos;
+        let (done, cancel) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicBool::new(false)));
+        let (tx, rx) = channel();
+        let (d, c, ctx) = (done.clone(), cancel.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let s = run(&plan, &c, &|n| {
+                d.store(n, Ordering::Relaxed);
+                ctx.request_repaint();
+            });
+            let _ = tx.send(s);
+            ctx.request_repaint();
+        });
+        Self { total, done, cancel, rx }
+    }
+}
+
+// ---------------------------------------------------------------- drives
+
+fn subfolders(dir: &str) -> Vec<PathBuf> {
+    let Ok(entries) = fs::read_dir(dir) else { return Vec::new() };
+    entries.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect()
+}
+
+/// Plugged-in drives and mounted shares, as far as the system shows them as folders.
+fn drives() -> Vec<PathBuf> {
+    let mut found: Vec<PathBuf> = if cfg!(windows) {
+        ('D'..='Z').map(|c| PathBuf::from(format!("{c}:\\"))).filter(|p| p.is_dir()).collect()
+    } else if cfg!(target_os = "macos") {
+        // The system disk shows up as a link to "/".
+        subfolders("/Volumes").into_iter().filter(|p| fs::canonicalize(p).is_ok_and(|c| c != Path::new("/"))).collect()
+    } else {
+        let user = std::env::var("USER").unwrap_or_default();
+        let mut found = subfolders("/mnt");
+        if !user.is_empty() {
+            found.extend(subfolders(&format!("/media/{user}")));
+            found.extend(subfolders(&format!("/run/media/{user}")));
+        }
+        found
+    };
+    found.sort();
+    found
+}
+
+// ---------------------------------------------------------------- the window and its state
+
+/// What the typed destination is good for right now.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Place {
+    Empty,
+    NotFull,
+    Missing,
+    Inside,
+    Ready,
+}
+
+fn place(raw: &str, roots: &[String]) -> Place {
+    match folder_path(raw) {
+        _ if raw.trim().is_empty() => Place::Empty,
+        None => Place::NotFull,
+        Some(p) if inside_library(&p, roots) => Place::Inside,
+        Some(p) if !p.is_dir() || unplugged_mount(&p) => Place::Missing,
+        Some(_) => Place::Ready,
+    }
+}
+
+/// The last backup that worked (saved in the library settings).
+#[derive(Clone)]
+struct Last {
+    time: u64,
+    photos: usize,
+    dest: String,
+}
+
+/// Backup: its window, saved choices and the run in progress.
+pub struct Backup {
+    pub open: bool,
+    db: PathBuf,
+    dest: String,
+    auto: bool,
+    last: Option<Last>,
+    running: Option<Running>,
+    /// How the last run went, shown in the window.
+    result: String,
+    /// The destination as last looked at: (typed text, verdict, when).
+    seen: Option<(String, Place, Instant)>,
+    /// An automatic backup was tried: wait a day, or for the drive to be plugged in again.
+    tried: Option<Instant>,
+    next_check: Instant,
+}
+
+impl Backup {
+    pub fn new(lib: &Library, db: PathBuf) -> Self {
+        let last = lib.setting("backup_last_time").and_then(|t| t.parse().ok()).map(|time| Last {
+            time,
+            photos: lib.setting("backup_last_count").and_then(|n| n.parse().ok()).unwrap_or(0),
+            dest: lib.setting("backup_last_dest").unwrap_or_default(),
+        });
+        Self {
+            open: false,
+            db,
+            dest: lib.setting("backup_dest").unwrap_or_default(),
+            auto: lib.setting("backup_auto").is_some_and(|v| v == "1"),
+            last,
+            running: None,
+            result: String::new(),
+            seen: None,
+            tried: None,
+            next_check: Instant::now(),
+        }
+    }
+
+    /// The last backup to the destination now chosen.
+    fn last_here(&self) -> Option<&Last> {
+        self.last.as_ref().filter(|l| Some(PathBuf::from(&l.dest)) == folder_path(&self.dest))
+    }
+
+    /// The photo being worked on and the total, while a backup runs.
+    pub fn progress(&self) -> Option<String> {
+        let r = self.running.as_ref()?;
+        let at = (r.done.load(Ordering::Relaxed) + 1).min(r.total);
+        Some(format!("Backing up {} of {}…", count(at), count(r.total)))
+    }
+
+    pub fn cancel(&self) {
+        if let Some(r) = &self.running {
+            r.cancel.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// "Last backup 9 days ago", once it has been more than a week.
+    pub fn overdue(&self) -> Option<String> {
+        let last = self.last_here().filter(|_| self.running.is_none())?;
+        let secs = now().saturating_sub(last.time);
+        (secs > 7 * DAY).then(|| format!("Last backup {}", ago(secs)))
+    }
+
+    /// Picks up a finished run; returns its line for the status bar.
+    pub fn poll(&mut self, lib: &Library) -> Option<String> {
+        let s = self.running.as_ref()?.rx.try_recv().ok()?;
+        self.running = None;
+        if s.worked() {
+            let last = Last { time: now(), photos: s.copied + s.there, dest: s.dest.to_string_lossy().into_owned() };
+            lib.set_setting("backup_last_time", &last.time.to_string());
+            lib.set_setting("backup_last_count", &last.photos.to_string());
+            lib.set_setting("backup_last_dest", &last.dest);
+            self.last = Some(last);
+        }
+        self.result = s.message();
+        Some(self.result.clone())
+    }
+
+    fn start(&mut self, ctx: &egui::Context, lib: &Library, photos: &[Photo]) {
+        let roots = lib.roots();
+        let Some(dest) = folder_path(&self.dest) else { return };
+        if self.running.is_some() || place(&self.dest, &roots) != Place::Ready {
+            return;
+        }
+        let saved: Vec<(String, String)> = lib
+            .setting("backup_names")
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|l| l.split_once('\t'))
+            .map(|(name, root)| (root.to_string(), name.to_string()))
+            .collect();
+        let names = folder_names(&roots, &saved);
+        let text: String = names.iter().map(|(root, name)| format!("{name}\t{root}\n")).collect();
+        lib.set_setting("backup_names", &text);
+
+        let inside = |p: &Path| relative(p, &roots, &names).map(|rel| (p.to_path_buf(), rel));
+        let mut files: Vec<(PathBuf, PathBuf)> = photos.iter().filter_map(|p| inside(&p.path)).collect();
+        let count = files.len();
+        let folders: BTreeSet<&Path> = photos.iter().filter_map(|p| p.path.parent()).collect();
+        for folder in folders {
+            for ini in [".picasa.ini", "Picasa.ini"] {
+                files.extend(Some(folder.join(ini)).filter(|p| p.is_file()).and_then(|p| inside(&p)));
+            }
+        }
+        keep_apart(&mut files);
+        self.result.clear();
+        self.running = Some(Running::start(ctx, Plan { files, photos: count, dest, db: self.db.clone() }));
+    }
+
+    /// Automatic backup: looks now and then (no busy loop) and starts one that is due.
+    /// `ready` is false while the library is still being scanned.
+    pub fn auto(&mut self, ctx: &egui::Context, lib: &Library, photos: &[Photo], ready: bool) {
+        if !self.auto || self.running.is_some() || self.open || !ready || photos.is_empty() {
+            return;
+        }
+        let wait = self.next_check.saturating_duration_since(Instant::now());
+        if !wait.is_zero() {
+            ctx.request_repaint_after(wait);
+            return;
+        }
+        self.next_check = Instant::now() + CHECK;
+        ctx.request_repaint_after(CHECK);
+        if place(&self.dest, &lib.roots()) != Place::Ready {
+            self.tried = None;
+            return;
+        }
+        if self.tried.is_some_and(|t| t.elapsed() < Duration::from_secs(DAY)) {
+            return;
+        }
+        // An empty mount point looks like a folder: a drive used before must still hold the backup.
+        let unmounted = self.last_here().is_some() && !folder_path(&self.dest).is_some_and(|d| d.join(FOLDER).is_dir());
+        if unmounted {
+            self.tried = None;
+        } else if self.last_here().is_none_or(|l| now().saturating_sub(l.time) >= DAY) {
+            self.tried = Some(Instant::now());
+            self.start(ctx, lib, photos);
+        }
+    }
+
+    pub fn window(&mut self, ctx: &egui::Context, lib: &Library, photos: &[Photo]) {
+        if !self.open {
+            self.seen = None;
+            return;
+        }
+        let stale = self.seen.as_ref().is_none_or(|(d, _, at)| *d != self.dest || at.elapsed() > Duration::from_secs(2));
+        if stale {
+            self.seen = Some((self.dest.clone(), place(&self.dest, &lib.roots()), Instant::now()));
+        }
+        ctx.request_repaint_after(Duration::from_secs(2)); // notice a drive being plugged in
+        let here = self.seen.as_ref().map_or(Place::Empty, |s| s.1);
+        let mut open = true;
+        let mut go = false;
+        let before = (self.dest.clone(), self.auto);
+        egui::Window::new("Backup")
+            .title_bar(false)
+            .frame(theme::dialog_frame())
+            .collapsible(false)
+            .resizable(false)
+            .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
+            .show(ctx, |ui| {
+                ui.set_width(480.0);
+                ui.spacing_mut().item_spacing.y = theme::S2;
+                if header(ui, Icon::Backup, "Backup") {
+                    open = false;
+                }
+                ui.label("Copies your photos to this place. Never deletes anything there.");
+                ui.label(theme::muted("A USB drive, a network drive or a cloud folder such as Dropbox. Stars and edits are saved too."));
+
+                ui.add_space(theme::S2);
+                ui.label(theme::section("Destination"));
+                ui.add_enabled_ui(self.running.is_none(), |ui| self.destination(ui));
+                match here {
+                    Place::Empty => note(ui, Icon::Drive, "Choose a drive, or type or paste a folder.", theme::MUTED),
+                    Place::NotFull => note(ui, Icon::Warning, "Type the full path of a folder.", theme::ACCENT),
+                    Place::Missing => note(ui, Icon::Warning, "This drive isn't connected (or the folder doesn't exist). Plug it in or choose another.", theme::ACCENT),
+                    Place::Inside => note(ui, Icon::Warning, "This folder is part of your library, so it would back up into itself. Choose another place.", theme::ACCENT),
+                    Place::Ready => note(ui, Icon::FolderOpen, &format!("Saved in a folder called \"{FOLDER}\"."), theme::MUTED),
+                }
+
+                ui.add_space(theme::S2);
+                ui.label(theme::section("Status"));
+                let last = match self.last_here() {
+                    Some(l) => format!("Last backup: {} · {}", ago(now().saturating_sub(l.time)), plural(l.photos, "photo")),
+                    None => "Never backed up".to_string(),
+                };
+                note(ui, Icon::Clock, &last, theme::TEXT);
+                if let Some(progress) = self.progress() {
+                    let fraction = self.running.as_ref().map_or(0.0, |r| r.done.load(Ordering::Relaxed) as f32 / r.total.max(1) as f32);
+                    ui.add(egui::ProgressBar::new(fraction).desired_height(8.0).corner_radius(4).fill(theme::ACCENT_DEEP));
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(progress).color(theme::ACCENT));
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if icons::button(ui, Some(Icon::Close), "Cancel", Kind::Secondary).clicked() {
+                                self.cancel();
+                            }
+                        });
+                    });
+                } else if !self.result.is_empty() {
+                    ui.add(Label::new(RichText::new(&self.result).color(theme::ACCENT)).wrap());
+                }
+
+                ui.add_space(theme::S2);
+                ui.checkbox(&mut self.auto, "Back up automatically when this drive is connected");
+                ui.label(theme::muted("Once a day, while Photoloft is open."));
+
+                ui.add_space(theme::S2);
+                ui.allocate_ui_with_layout(vec2(ui.available_width(), icons::HIT), Layout::right_to_left(Align::Center), |ui| {
+                    let ready = here == Place::Ready && !photos.is_empty() && self.running.is_none();
+                    go = ui
+                        .add_enabled_ui(ready, |ui| icons::button_sized(ui, Some(Icon::Play), "Back up now", Kind::Primary, 130.0))
+                        .inner
+                        .clicked();
+                    if icons::button_sized(ui, Some(Icon::Close), "Close", Kind::Secondary, 130.0).clicked() {
+                        open = false;
+                    }
+                });
+            });
+        self.open = open;
+        if before != (self.dest.clone(), self.auto) {
+            lib.set_setting("backup_dest", &self.dest);
+            lib.set_setting("backup_auto", if self.auto { "1" } else { "0" });
+            self.result.clear();
+            self.tried = None;
+            self.next_check = Instant::now();
+        }
+        if go {
+            self.start(ctx, lib, photos);
+        }
+    }
+
+    /// The destination box with the list of drives.
+    fn destination(&mut self, ui: &mut egui::Ui) {
+        ui.allocate_ui_with_layout(vec2(ui.available_width(), icons::HIT), Layout::right_to_left(Align::Center), |ui| {
+            let choose = icons::icon_text_button(ui, Icon::Folder, "Choose…");
+            egui::Popup::menu(&choose).show(|ui| {
+                ui.set_width(320.0);
+                let found = drives();
+                if found.is_empty() {
+                    ui.label(theme::muted("No drives found. Plug one in, or type a folder."));
+                }
+                for drive in found {
+                    let text = drive.to_string_lossy().into_owned();
+                    if icons::menu_item(ui, Some(Icon::Drive), &text, "").clicked() {
+                        self.dest = text;
+                        ui.close();
+                    }
+                }
+            });
+            let field = TextEdit::singleline(&mut self.dest).desired_width(f32::INFINITY).margin(egui::Margin::symmetric(8, 7));
+            ui.add(field.hint_text("Folder or drive"));
+        });
+    }
+}
+
+/// A line of help, state or warning with its icon.
+fn note(ui: &mut egui::Ui, icon: Icon, text: &str, color: Color32) {
+    ui.horizontal(|ui| {
+        let (rect, _) = ui.allocate_exact_size(vec2(icons::SIZE, icons::SIZE), Sense::hover());
+        icons::paint(ui.painter(), rect, icon, color);
+        ui.add(Label::new(RichText::new(text).size(12.0).color(color)).wrap());
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pairs(list: &[(&str, &str)]) -> Vec<(String, String)> {
+        list.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect()
+    }
+
+    #[test]
+    fn same_name_in_other_case_kept_apart() {
+        let mut f = vec![
+            (PathBuf::from("/a/IMG.JPG"), PathBuf::from("P/IMG.JPG")),
+            (PathBuf::from("/a/img.jpg"), PathBuf::from("P/img.jpg")),
+            (PathBuf::from("/a/x.jpg"), PathBuf::from("P/x.jpg")),
+        ];
+        keep_apart(&mut f);
+        assert_eq!(f[1].1, PathBuf::from("P/img (2).jpg"));
+        assert_eq!(f[2].1, PathBuf::from("P/x.jpg"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn empty_mount_point_is_not_a_drive() {
+        // A folder on the system disk under /mnt or /media looks like an unplugged drive.
+        assert!(!unplugged_mount(Path::new("/home")));
+        assert!(!unplugged_mount(Path::new("/mnt/surely-not-here-photoloft")));
+    }
+
+    #[test]
+    fn repeated_folder_names_are_numbered_and_kept() {
+        let roots = ["/a/Pictures".to_string(), "/b/pictures".to_string()];
+        let first = folder_names(&roots, &[]);
+        assert_eq!(first, pairs(&[("/a/Pictures", "Pictures"), ("/b/pictures", "pictures (2)")]));
+        // A folder added later never takes over an earlier one's name, even if it sorts first.
+        let later = folder_names(&["/0/Pictures".to_string()], &first);
+        assert_eq!(later[2].1, "Pictures (3)");
+        assert_eq!(folder_names(&roots, &first), first);
+    }
+
+    #[test]
+    fn paths_inside_the_backup() {
+        let roots = ["/a/Pictures".to_string(), "/a/Pictures/Trips".to_string()];
+        let names = folder_names(&roots, &[]);
+        let at = |p: &str| relative(Path::new(p), &roots, &names);
+        assert_eq!(at("/a/Pictures/Trips/x.jpg"), Some(PathBuf::from("Pictures/Trips/x.jpg")));
+        assert_eq!(at("/elsewhere/x.jpg"), None);
+    }
+
+    #[test]
+    fn copies_new_and_changed_but_never_over_newer() {
+        let t = UNIX_EPOCH + Duration::from_secs(1_000_000);
+        let (before, after) = (t - Duration::from_secs(60), t + Duration::from_secs(60));
+        assert!(needs_copy((5, t), None));
+        assert!(!needs_copy((5, t), Some((5, t))));
+        assert!(!needs_copy((5, t), Some((5, t - Duration::from_secs(1)))));
+        assert!(needs_copy((5, t), Some((5, before))));
+        assert!(needs_copy((5, t), Some((4, t))));
+        assert!(!needs_copy((5, t), Some((4, after))));
+    }
+
+    #[test]
+    fn words_for_counts_and_times() {
+        assert_eq!(count(3412), "3,412");
+        assert_eq!(count(1_000_000), "1,000,000");
+        assert_eq!(ago(3 * 3600), "3 hours ago");
+        assert_eq!(ago(9 * DAY), "9 days ago");
+    }
+
+    #[test]
+    fn backs_up_then_copies_only_what_changed() {
+        let base = std::env::temp_dir().join(format!("photoloft-backup-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let (root, dest) = (base.join("Pictures"), base.join("it's a drive"));
+        fs::create_dir_all(root.join("Trip")).unwrap();
+        fs::create_dir_all(&dest).unwrap();
+        fs::write(root.join("Trip/a.jpg"), "one").unwrap();
+        fs::write(root.join("b.jpg"), "two").unwrap();
+        fs::write(root.join("Trip/.picasa.ini"), "[a.jpg]").unwrap();
+        let db = base.join("lib.sqlite3");
+        Library::open(&db).unwrap();
+
+        let roots = vec![root.to_string_lossy().into_owned()];
+        assert!(inside_library(&root.join("Trip"), &roots));
+        assert!(!inside_library(&dest, &roots) && !inside_library(&base, &roots));
+        let names = folder_names(&roots, &[]);
+        let files = ["Trip/a.jpg", "b.jpg", "Trip/.picasa.ini"]
+            .map(|f| (root.join(f), relative(&root.join(f), &roots, &names).unwrap()))
+            .to_vec();
+        let plan = Plan { files, photos: 2, dest: dest.clone(), db };
+        let go = || run(&plan, &AtomicBool::new(false), &|_| {});
+
+        let first = go();
+        assert_eq!((first.copied, first.there, first.failed, first.library_error), (2, 0, 0, None));
+        let out = dest.join(FOLDER);
+        assert!(out.join("Pictures/Trip/.picasa.ini").is_file() && out.join(LIBRARY).is_file());
+
+        let second = go();
+        assert_eq!((second.copied, second.there, second.failed, second.library_error), (0, 2, 0, None));
+
+        fs::write(root.join("b.jpg"), "two, edited").unwrap();
+        let third = go();
+        assert_eq!((third.copied, third.there), (1, 1));
+        assert_eq!(fs::read_to_string(out.join("Pictures/b.jpg")).unwrap(), "two, edited");
+        assert!(!out.join("Pictures/b.jpg.photoloft-part").exists());
+        let _ = fs::remove_dir_all(&base);
+    }
+}

@@ -1,9 +1,14 @@
 //! The main window: folders on the left, every photo in one scrolling grid grouped by folder
 //! (newest folder first, like Picasa), and the viewer on double-click.
+use crate::backup::Backup;
+use crate::dupes_ui::{self, Dupes};
+use crate::export::{self, Outcome};
 use crate::library::{self, pretty_date, Library, Photo, ScanMsg};
+use crate::slideshow::Slideshow;
 use crate::thumbs::{Job, Thumbs};
-use crate::viewer::{self, Action, Viewer};
-use crate::{info, paths, theme};
+use crate::viewer::{Action, Viewer};
+use crate::icons::{self, Icon};
+use crate::{info, paths, theme, trash};
 use eframe::egui::{
     self, pos2, vec2, Align, Align2, Button, Color32, ColorImage, FontId, Frame, Key, Layout, Margin, Rect, RichText,
     Sense, Stroke, StrokeKind, TextEdit, TextureHandle, TextureOptions,
@@ -102,6 +107,21 @@ pub struct App {
     last_reload: Instant,
     export_tx: Sender<Result<PathBuf, String>>,
     export_rx: Receiver<Result<PathBuf, String>>,
+    /// The batch export dialog, and the batch running in the background.
+    export_dialog: Option<export::Dialog>,
+    exporting: Option<export::Running>,
+    backup: Backup,
+    dupes: Dupes,
+    /// Photos on their way to the Trash (a thread does the moving).
+    trashing: Option<Receiver<TrashDone>>,
+    /// A big batch waiting for "Move to Trash" in the confirm window.
+    confirm_trash: Option<Vec<i64>>,
+    /// The last batch moved to the Trash, for Undo (Ctrl+Z), and when it went.
+    undo: Option<(Vec<(Photo, trash::Trashed)>, Instant)>,
+    /// Who gets the focus after a delete: the next photo, so culling flows on.
+    after_trash: Option<i64>,
+    slideshow: Option<Slideshow>,
+    fullscreen: bool,
 
     search: String,
     starred_only: bool,
@@ -150,8 +170,11 @@ impl App {
         let ctx = cc.egui_ctx.clone();
         let thumbs = Thumbs::new(paths::cache_dir().join("thumbs"), Arc::new(move || ctx.request_repaint()));
         let (export_tx, export_rx) = channel();
+        let backup = Backup::new(&lib, db_path.clone());
         let mut app = Self {
             lib,
+            backup,
+            dupes: Dupes::default(),
             db_path,
             photos: Vec::new(),
             by_id: HashMap::new(),
@@ -172,6 +195,14 @@ impl App {
             last_reload: Instant::now(),
             export_tx,
             export_rx,
+            export_dialog: None,
+            exporting: None,
+            trashing: None,
+            confirm_trash: None,
+            undo: None,
+            after_trash: None,
+            slideshow: None,
+            fullscreen: false,
             search: String::new(),
             starred_only: false,
             cell: 168.0,
@@ -366,6 +397,19 @@ impl App {
             };
         }
 
+        if let Some(done) = self.trashing.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            self.trashing = None;
+            self.finish_trash(ctx, done);
+        }
+
+        if let Some(s) = self.exporting.as_ref().and_then(export::Running::finished) {
+            self.exporting = None;
+            self.note = s.message();
+            if s.open_when_done && s.ok > 0 {
+                open_link(&s.dir.to_string_lossy());
+            }
+        }
+
         let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).filter(|p| !p.as_os_str().is_empty()).collect());
         for path in dropped {
             let dir = if path.is_dir() { path } else { path.parent().map(Path::to_path_buf).unwrap_or_default() };
@@ -424,20 +468,232 @@ impl App {
         }
     }
 
+    /// One photo goes straight to the exports folder; several open the export dialog.
     fn export_many(&mut self, ctx: &egui::Context, ids: &[i64]) {
-        let jobs: Vec<(PathBuf, crate::edits::Edits)> =
-            ids.iter().filter_map(|id| self.by_id.get(id)).map(|&i| (self.photos[i].path.clone(), self.photos[i].edits.clone())).collect();
-        if jobs.is_empty() {
+        let ids: Vec<i64> = ids.iter().copied().filter(|id| self.by_id.contains_key(id)).collect();
+        match ids.as_slice() {
+            [] => {}
+            [id] => self.export_one(ctx, *id),
+            _ if self.exporting.is_some() => self.note = "An export is already running.".into(),
+            _ => {
+                let first = &self.photos[self.by_id[&ids[0]]];
+                let base = Path::new(&first.folder).file_name().map_or("photo".into(), |n| n.to_string_lossy().into_owned());
+                self.export_dialog = Some(export::Dialog::new(ids, base));
+            }
+        }
+    }
+
+    fn export_one(&mut self, ctx: &egui::Context, id: i64) {
+        let Some(&i) = self.by_id.get(&id) else { return };
+        let (path, edits, tx, ctx) = (self.photos[i].path.clone(), self.photos[i].edits.clone(), self.export_tx.clone(), ctx.clone());
+        self.note = format!("Exporting {}…", self.photos[i].name);
+        std::thread::spawn(move || {
+            let _ = tx.send(export::single(&path, &edits));
+            ctx.request_repaint();
+        });
+    }
+
+    fn export_window(&mut self, ctx: &egui::Context) {
+        let Some(d) = self.export_dialog.as_mut() else { return };
+        match d.show(ctx) {
+            Outcome::Keep => {}
+            Outcome::Cancel => self.export_dialog = None,
+            Outcome::Go => {
+                let opts = d.opts();
+                let jobs = d
+                    .ids
+                    .iter()
+                    .filter_map(|id| self.by_id.get(id))
+                    .map(|&i| export::Job { path: self.photos[i].path.clone(), edits: self.photos[i].edits.clone() })
+                    .collect();
+                self.export_dialog = None;
+                self.exporting = Some(export::Running::start(ctx, jobs, opts));
+            }
+        }
+    }
+
+    fn set_fullscreen(&mut self, ctx: &egui::Context, on: bool) {
+        self.fullscreen = on;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(on));
+    }
+
+    /// Plays the selection (if several photos are picked) or everything shown, from the focused photo.
+    fn start_slideshow(&mut self, ctx: &egui::Context) {
+        let ids = if self.picked.len() > 1 { self.targets() } else { self.order.clone() };
+        if ids.is_empty() {
             return;
         }
-        self.note = format!("Exporting {} photo{}…", jobs.len(), if jobs.len() == 1 { "" } else { "s" });
-        let (tx, ctx) = (self.export_tx.clone(), ctx.clone());
-        std::thread::spawn(move || {
-            for (path, edits) in jobs {
-                let _ = tx.send(viewer::export(&path, &edits));
-                ctx.request_repaint();
-            }
+        let start = self.selected.and_then(|f| ids.iter().position(|&i| i == f)).unwrap_or(0);
+        let was = self.fullscreen;
+        self.set_fullscreen(ctx, true);
+        self.slideshow = Some(Slideshow::new(ids, start, was));
+    }
+
+    fn slideshow_ui(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        let Some(show) = self.slideshow.as_mut() else { return };
+        if show.ui(ui, &self.photos, &self.by_id) {
+            let was = show.was_fullscreen;
+            self.slideshow = None;
+            self.set_fullscreen(&ctx, was);
+        }
+    }
+
+    /// Delete key, right-click or the status bar. Small batches go at once (Undo is one key away);
+    /// more than 10 photos ask first.
+    fn request_trash(&mut self, ctx: &egui::Context, ids: Vec<i64>) {
+        if ids.is_empty() || self.trashing.is_some() {
+            return;
+        }
+        if ids.len() > 10 {
+            self.confirm_trash = Some(ids);
+        } else {
+            self.start_trash(ctx, ids);
+        }
+    }
+
+    fn start_trash(&mut self, ctx: &egui::Context, ids: Vec<i64>) {
+        let photos: Vec<Photo> = ids.iter().filter_map(|id| self.by_id.get(id)).map(|&i| self.photos[i].clone()).collect();
+        if photos.is_empty() {
+            return;
+        }
+        // Focus moves to the photo after the last one going, or the one before if those were last.
+        let going: HashSet<i64> = ids.iter().copied().collect();
+        let last = self.order.iter().rposition(|id| going.contains(id));
+        self.after_trash = last.and_then(|l| {
+            let after = self.order[l + 1..].iter().find(|id| !going.contains(id));
+            after.or_else(|| self.order[..l].iter().rev().find(|id| !going.contains(id))).copied()
         });
+        let (tx, rx) = channel();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let done = photos.into_iter().map(|p| { let r = trash::trash(&p.path); (p, r) }).collect();
+            let _ = tx.send(done);
+            ctx.request_repaint();
+        });
+        self.trashing = Some(rx);
+    }
+
+    fn finish_trash(&mut self, ctx: &egui::Context, done: TrashDone) {
+        let mut moved = Vec::new();
+        let mut failed = Vec::new();
+        for (p, r) in done {
+            match r {
+                Ok(t) => {
+                    if let Err(e) = self.lib.forget(p.id) {
+                        self.note = format!("Could not update the library: {e}");
+                    }
+                    self.textures.remove(&p.id);
+                    self.pending.remove(&p.id);
+                    self.infos.remove(&p.id);
+                    self.picked.remove(&p.id);
+                    moved.push((p, t));
+                }
+                Err(e) => failed.push(format!("{}: {e}", p.name)),
+            }
+        }
+        let gone: HashSet<i64> = moved.iter().map(|(p, _)| p.id).collect();
+        self.reload();
+        let next = self.after_trash.take().filter(|id| self.by_id.contains_key(id));
+        if self.selected.is_none_or(|id| gone.contains(&id)) {
+            self.selected = next;
+            self.picked = next.into_iter().collect();
+        }
+        if self.viewer.as_ref().is_some_and(|v| gone.contains(&v.id)) {
+            match next {
+                Some(id) => self.open_viewer(ctx, id),
+                None => {
+                    self.viewer = None;
+                    if self.fullscreen {
+                        self.set_fullscreen(ctx, false);
+                    }
+                }
+            }
+        }
+        self.note = match (moved.len(), failed.first()) {
+            (0, Some(e)) => format!("Couldn't move it to the Trash ({e})"),
+            (_, Some(e)) => format!("{} couldn't be moved ({e})", failed.len()),
+            _ => String::new(),
+        };
+        if !moved.is_empty() {
+            self.undo = Some((moved, Instant::now()));
+        }
+    }
+
+    /// Brings the last batch back from the Trash, stars and edits included.
+    fn undo_trash(&mut self) {
+        let Some((batch, _)) = self.undo.take() else { return };
+        let (mut back, mut first) = (0, None);
+        let mut errors = Vec::new();
+        let mut stuck = Vec::new();
+        let mut back_ids = Vec::new();
+        for (p, t) in batch {
+            match t.restore() {
+                Ok(()) => {
+                    match self.lib.put_back(&p) {
+                        Ok(id) => {
+                            back_ids.push(id);
+                            first = first.or(Some(id));
+                        }
+                        Err(e) => errors.push(e.to_string()),
+                    }
+                    back += 1;
+                }
+                Err(e) => {
+                    errors.push(format!("{}: {e}", p.name));
+                    stuck.push((p, t)); // kept, so Undo can try again
+                }
+            }
+        }
+        if !stuck.is_empty() {
+            self.undo = Some((stuck, Instant::now()));
+        }
+        self.reload();
+        if let Some(id) = first {
+            self.selected = Some(id);
+            self.picked = back_ids.into_iter().filter(|id| self.by_id.contains_key(id)).collect();
+        }
+        self.note = match errors.first() {
+            None => format!("Restored {back} photo{}", if back == 1 { "" } else { "s" }),
+            Some(e) => format!("Restored {back}; {} couldn't come back ({e})", errors.len()),
+        };
+    }
+
+    fn confirm_trash_window(&mut self, ctx: &egui::Context) {
+        let Some(ids) = &self.confirm_trash else { return };
+        let n = ids.len();
+        let (mut go, mut cancel) = (false, false);
+        egui::Window::new("Move to Trash")
+            .title_bar(false)
+            .collapsible(false)
+            .resizable(false)
+            .frame(theme::dialog_frame())
+            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.set_width(360.0);
+                ui.horizontal(|ui| {
+                    let (r, _) = ui.allocate_exact_size(vec2(40.0, 40.0), Sense::hover());
+                    ui.painter().circle_filled(r.center(), 20.0, theme::ACCENT.gamma_multiply(0.16));
+                    icons::paint(ui.painter(), Rect::from_center_size(r.center(), vec2(20.0, 20.0)), Icon::Trash, theme::ACCENT);
+                    ui.add_space(theme::S1);
+                    ui.vertical(|ui| {
+                        ui.label(RichText::new(format!("Move {n} photos to the Trash?")).size(17.0).strong());
+                        ui.label(theme::muted("Stars and edits come back too if you press Undo (Ctrl+Z)."));
+                    });
+                });
+                ui.add_space(theme::S4);
+                ui.allocate_ui_with_layout(vec2(ui.available_width(), icons::HIT), Layout::right_to_left(Align::Center), |ui| {
+                    go = icons::button_sized(ui, Some(Icon::Trash), "Move to Trash", icons::Kind::Primary, 140.0).on_hover_text("Enter").clicked();
+                    cancel = icons::button_sized(ui, None, "Cancel", icons::Kind::Secondary, 96.0).on_hover_text("Esc").clicked();
+                });
+            });
+        let (enter, esc) = ctx.input(|i| (i.key_pressed(Key::Enter), i.key_pressed(Key::Escape)));
+        if go || enter {
+            let ids = self.confirm_trash.take().unwrap_or_default();
+            self.start_trash(ctx, ids);
+        } else if cancel || esc {
+            self.confirm_trash = None;
+        }
     }
 
     fn select_all(&mut self) {
@@ -454,7 +710,12 @@ impl App {
 
     fn open_viewer(&mut self, ctx: &egui::Context, id: i64) {
         if let Some(&i) = self.by_id.get(&id) {
-            self.viewer = Some(Viewer::open(id, self.photos[i].path.clone(), ctx));
+            let moved = self.viewer.as_ref().map(|v| v.last_move);
+            let mut v = Viewer::open(id, self.photos[i].path.clone(), ctx);
+            if let Some(t) = moved {
+                v.last_move = t; // arrow keys don't pop the fullscreen controls back up
+            }
+            self.viewer = Some(v);
             self.selected = Some(id);
             self.picked = HashSet::from([id]);
         }
@@ -485,16 +746,35 @@ impl App {
         let thumb = self.textures.get(&id).map(|(t, _)| t.clone());
         let pos = self.order.iter().position(|&i| i == id);
         v.poll(&ctx, &photo.edits);
-        let mut action = v.ui(ui, photo, thumb.as_ref(), pos, self.order.len());
+        let mut action = v.ui(ui, photo, thumb.as_ref(), pos, self.order.len(), self.fullscreen);
         if matches!(action, Action::None)
             && ctx.memory(|m| m.focused().is_none())
             && ctx.input(|i| i.key_pressed(Key::S) && i.modifiers.is_none())
         {
             action = Action::Star;
         }
+        let (del, undo) = ctx.input(|i| {
+            let del = i.key_pressed(Key::Delete) || (i.key_pressed(Key::Backspace) && i.modifiers.command);
+            (del, i.key_pressed(Key::Z) && i.modifiers.command && !i.modifiers.shift)
+        });
+        if ctx.memory(|m| m.focused().is_none()) && self.confirm_trash.is_none() {
+            if del {
+                self.request_trash(&ctx, vec![id]);
+            }
+            if undo {
+                self.undo_trash();
+            }
+        }
         match action {
             Action::None => {}
-            Action::Close => self.viewer = None,
+            Action::Close => {
+                self.viewer = None;
+                if self.fullscreen {
+                    self.set_fullscreen(&ctx, false);
+                }
+            }
+            Action::Fullscreen => self.set_fullscreen(&ctx, !self.fullscreen),
+            Action::Slideshow => self.start_slideshow(&ctx),
             Action::Prev | Action::Next => {
                 let step = if matches!(action, Action::Prev) { -1 } else { 1 };
                 if let Some(next) = pos.and_then(|p| self.order.get((p as isize + step) as usize)).copied() {
@@ -502,14 +782,8 @@ impl App {
                 }
             }
             Action::Star => self.toggle_star(id),
-            Action::Export => {
-                let (path, edits, tx) = (photo.path.clone(), photo.edits.clone(), self.export_tx.clone());
-                self.note = format!("Exporting {}…", photo.name);
-                std::thread::spawn(move || {
-                    let _ = tx.send(viewer::export(&path, &edits));
-                    ctx.request_repaint();
-                });
-            }
+            Action::Export => self.export_one(&ctx, id),
+            Action::Trash => self.request_trash(&ctx, vec![id]),
             Action::Edit(edits, commit) => {
                 self.photos[idx].edits = edits;
                 if commit {
@@ -528,36 +802,47 @@ impl App {
         let ctx = ui.ctx().clone();
         egui::CentralPanel::default().frame(Frame::new().fill(theme::BG)).show(ui, |ui| {
             ui.vertical_centered(|ui| {
-                ui.add_space((ui.available_height() * 0.22).max(24.0));
-                ui.label(RichText::new("Photoloft").size(44.0).strong().color(theme::ACCENT));
-                ui.add_space(4.0);
-                ui.label(RichText::new("Your photos, at home on your computer.").size(17.0));
-                ui.label(theme::muted("Fast, simple and private. Nothing is uploaded, nothing is moved."));
-                ui.add_space(28.0);
+                ui.add_space((ui.available_height() * 0.2).max(theme::S4));
+                let (r, _) = ui.allocate_exact_size(vec2(88.0, 88.0), Sense::hover());
+                ui.painter().circle_filled(r.center(), 44.0, theme::ACCENT.gamma_multiply(0.14));
+                icons::paint(ui.painter(), Rect::from_center_size(r.center(), vec2(40.0, 40.0)), Icon::Photos, theme::ACCENT);
+                ui.add_space(theme::S3);
+                ui.label(RichText::new("Welcome to Photoloft").size(30.0).strong().color(theme::TEXT));
+                ui.add_space(theme::S1);
+                ui.label(RichText::new("Your photos, at home on your computer.").size(16.0).color(theme::MUTED));
+                ui.label(theme::muted("Fast, simple and private. Nothing is uploaded, nothing is moved.").size(13.0));
+                ui.add_space(theme::S4 + theme::S2);
                 let pictures = paths::pictures_dir();
                 if pictures.is_dir() {
-                    let label = format!("Add my Pictures folder  ({})", pictures.display());
-                    if ui.add(Button::new(RichText::new(label).size(15.0)).fill(theme::ACCENT_DEEP)).clicked() {
+                    if icons::primary_button(ui, Some(Icon::FolderPlus), "Add my Pictures folder").on_hover_text(pictures.display().to_string()).clicked() {
                         self.add_root(&ctx, &pictures.to_string_lossy());
                     }
-                    ui.add_space(14.0);
-                    ui.label(theme::muted("or another folder"));
+                    ui.add_space(theme::S1);
+                    ui.label(theme::muted(pictures.display().to_string()));
+                    ui.add_space(theme::S4);
+                    ui.label(theme::muted("or add another folder"));
+                    ui.add_space(theme::S1);
                 }
-                ui.add_space(4.0);
                 ui.horizontal(|ui| {
-                    let w = 360.0_f32.min(ui.available_width() - 80.0);
-                    ui.add_space(((ui.available_width() - w - 70.0) / 2.0).max(0.0));
-                    let field = ui.add(TextEdit::singleline(&mut self.add_path).desired_width(w).hint_text("Folder path"));
+                    let w = 360.0_f32.min(ui.available_width() - 120.0);
+                    ui.add_space(((ui.available_width() - w - 80.0) / 2.0).max(0.0));
+                    let field = ui.add(
+                        TextEdit::singleline(&mut self.add_path)
+                            .desired_width(w)
+                            .min_size(vec2(w, icons::HIT))
+                            .hint_text("Folder path"),
+                    );
                     let enter = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-                    if ui.button("Add").clicked() || enter {
+                    let kind = if pictures.is_dir() { icons::Kind::Secondary } else { icons::Kind::Primary };
+                    if icons::button(ui, Some(Icon::Plus), "Add", kind).clicked() || enter {
                         let path = self.add_path.clone();
                         self.add_root(&ctx, &path);
                     }
                 });
-                ui.add_space(10.0);
+                ui.add_space(theme::S3);
                 ui.label(theme::muted("Tip: you can also drop a folder onto this window."));
                 if !self.note.is_empty() {
-                    ui.add_space(14.0);
+                    ui.add_space(theme::S3);
                     ui.label(RichText::new(&self.note).color(theme::ACCENT));
                 }
             });
@@ -567,32 +852,60 @@ impl App {
     fn top_bar(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         egui::Panel::top("top")
-            .frame(Frame::new().fill(theme::PANEL).inner_margin(Margin::symmetric(14, 9)))
+            .frame(Frame::new().fill(theme::PANEL).inner_margin(theme::BAR_MARGIN))
             .show(ui, |ui| {
+                // Below ~1080 px the named buttons fold to icons (their words move to the tooltip).
+                let compact = ui.available_width() < 1080.0;
                 ui.horizontal(|ui| {
+                    ui.add_space(4.0);
                     ui.label(RichText::new("Photoloft").size(17.0).strong().color(theme::ACCENT));
-                    ui.add_space(14.0);
+                    ui.add_space(theme::S3);
+                    let w = (ui.available_width() * 0.24).clamp(150.0, 280.0);
                     let search = ui.add(
                         TextEdit::singleline(&mut self.search)
                             .hint_text("Search names and folders")
-                            .desired_width(260.0),
+                            .margin(Margin { left: 30, right: 8, top: 7, bottom: 7 })
+                            .desired_width(w),
                     );
+                    let glass = Rect::from_center_size(pos2(search.rect.left() + 16.0, search.rect.center().y), vec2(14.0, 14.0));
+                    let glass_color = if search.has_focus() { theme::TEXT } else { theme::MUTED };
+                    icons::paint(ui.painter(), glass, Icon::Search, glass_color);
                     if search.changed() {
                         self.groups_dirty = true;
                     }
+                    if !self.search.is_empty() && icons::icon_button(ui, Icon::Close, "Clear search").clicked() {
+                        self.search.clear();
+                        self.groups_dirty = true;
+                    }
                     let before = (self.sort_by, self.sort_desc, self.by_folder);
-                    ui.menu_button(format!("Sort: {}", self.sort_by.label()), |ui| {
-                        ui.set_min_width(180.0);
-                        ui.label(theme::muted("SORT BY"));
+                    let (down, up) = self.sort_by.directions();
+                    let dir = if self.sort_desc { down } else { up };
+                    let sort_tip = format!("Sort by {}, {}", self.sort_by.label().to_lowercase(), dir.to_lowercase());
+                    let sort = if compact {
+                        icons::icon_button(ui, Icon::Sort, &sort_tip)
+                    } else {
+                        icons::button(ui, Some(Icon::Sort), self.sort_by.label(), icons::Kind::Ghost).on_hover_text(&sort_tip)
+                    };
+                    egui::Popup::menu(&sort).show(|ui| {
+                        ui.set_min_width(210.0);
+                        icons::menu_heading(ui, "SORT BY");
                         for by in [SortBy::Taken, SortBy::Created, SortBy::Modified, SortBy::Name, SortBy::Size] {
-                            ui.radio_value(&mut self.sort_by, by, by.label());
+                            if icons::menu_check(ui, self.sort_by == by, by.label()).clicked() {
+                                self.sort_by = by;
+                            }
                         }
-                        ui.separator();
+                        icons::menu_separator(ui);
                         let (down, up) = self.sort_by.directions();
-                        ui.radio_value(&mut self.sort_desc, true, down);
-                        ui.radio_value(&mut self.sort_desc, false, up);
-                        ui.separator();
-                        ui.checkbox(&mut self.by_folder, "Group by folder");
+                        if icons::menu_check(ui, self.sort_desc, down).clicked() {
+                            self.sort_desc = true;
+                        }
+                        if icons::menu_check(ui, !self.sort_desc, up).clicked() {
+                            self.sort_desc = false;
+                        }
+                        icons::menu_separator(ui);
+                        if icons::menu_check(ui, self.by_folder, "Group by folder").clicked() {
+                            self.by_folder = !self.by_folder;
+                        }
                     });
                     if before != (self.sort_by, self.sort_desc, self.by_folder) {
                         self.groups_dirty = true;
@@ -600,30 +913,56 @@ impl App {
                         self.lib.set_setting("sort_desc", if self.sort_desc { "1" } else { "0" });
                         self.lib.set_setting("by_folder", if self.by_folder { "1" } else { "0" });
                     }
-                    if ui.add(Button::selectable(self.starred_only, "Starred")).clicked() {
+                    let star_icon = if self.starred_only { Icon::StarFilled } else { Icon::Star };
+                    if icons::icon_toggle(ui, star_icon, self.starred_only, "Show starred photos only").clicked() {
                         self.starred_only = !self.starred_only;
                         self.groups_dirty = true;
                     }
+                    let tip = "Play the selection, or everything shown, full screen";
+                    if icons::adaptive_button(ui, Icon::Play, "Slideshow", tip, compact, icons::Kind::Primary).clicked() {
+                        self.start_slideshow(&ctx);
+                    }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.add(egui::Slider::new(&mut self.cell, 110.0..=300.0).show_value(false))
-                            .on_hover_text("Thumbnail size");
-                        ui.label(theme::muted("Size"));
-                        ui.add_space(10.0);
-                        if ui.add(Button::selectable(self.show_info, "Info")).on_hover_text("Photo details (I)").clicked() {
+                        let more = icons::icon_button(ui, Icon::More, "More: folders, rescan, about");
+                        let busy = self.scan_rx.is_some();
+                        egui::Popup::menu(&more).show(|ui| {
+                            ui.set_min_width(220.0);
+                            if icons::menu_item(ui, Some(Icon::Folder), "Folders Photoloft watches…", "").clicked() {
+                                self.show_folders = true;
+                            }
+                            if ui.add_enabled_ui(!busy, |ui| icons::menu_item(ui, Some(Icon::Refresh), "Look for new photos", "")).inner.clicked() {
+                                self.start_scan(&ctx);
+                            }
+                            icons::menu_separator(ui);
+                            if icons::menu_item(ui, Some(Icon::Heart), "About Photoloft", "").clicked() {
+                                self.show_about = true;
+                            }
+                        });
+                        if icons::icon_toggle(ui, Icon::Info, self.show_info, "Photo details (I)").clicked() {
                             self.show_info = !self.show_info;
                         }
-                        if ui.button("About").clicked() {
-                            self.show_about = true;
+                        icons::toolbar_separator(ui);
+                        let k = icons::Kind::Secondary;
+                        if icons::adaptive_button(ui, Icon::Duplicates, "Duplicates", "Find copies and near-copies", compact, k).clicked() {
+                            self.dupes.open = true;
                         }
-                        if ui.button("Folders…").clicked() {
-                            self.show_folders = true;
+                        if icons::adaptive_button(ui, Icon::Backup, "Backup", "Copy your photos to a drive or folder", compact, k).clicked() {
+                            self.backup.open = true;
                         }
-                        let busy = self.scan_rx.is_some();
-                        if ui.add_enabled(!busy, Button::new("Rescan")).clicked() {
-                            self.start_scan(&ctx);
-                        }
+                        icons::toolbar_separator(ui);
+                        // Thumbnail size: a small photo, the slider, a big photo (Ctrl + wheel too).
+                        let big = ui.allocate_exact_size(vec2(18.0, icons::HIT), Sense::hover()).0;
+                        icons::paint(ui.painter(), Rect::from_center_size(big.center(), vec2(16.0, 16.0)), Icon::Photo, theme::MUTED);
+                        ui.spacing_mut().slider_width = if compact { 64.0 } else { 96.0 };
+                        ui.spacing_mut().interact_size.y = 18.0;
+                        ui.visuals_mut().selection.bg_fill = theme::ACCENT_DEEP; // the slider's filled part
+                        ui.add(egui::Slider::new(&mut self.cell, 110.0..=300.0).show_value(false).handle_shape(egui::style::HandleShape::Circle))
+                            .on_hover_text("Thumbnail size (Ctrl + mouse wheel)");
+                        let small = ui.allocate_exact_size(vec2(12.0, icons::HIT), Sense::hover()).0;
+                        icons::paint(ui.painter(), Rect::from_center_size(small.center(), vec2(11.0, 11.0)), Icon::Photo, theme::MUTED);
                         if busy {
-                            ui.spinner();
+                            ui.add_space(theme::S2);
+                            ui.spinner().on_hover_text("Looking for photos…");
                         }
                     });
                 });
@@ -632,38 +971,86 @@ impl App {
 
     fn status_bar(&mut self, ui: &mut egui::Ui) {
         egui::Panel::bottom("status")
-            .frame(Frame::new().fill(theme::PANEL).inner_margin(Margin::symmetric(14, 6)))
+            .frame(Frame::new().fill(theme::PANEL).inner_margin(Margin::symmetric(16, 4)))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
+                    ui.set_min_height(icons::HIT);
                     let shown: usize = self.groups.iter().map(|g| g.items.len()).sum();
                     ui.label(theme::muted(format!("{shown} photos · {} folders", self.side_folders.len())));
-                    if !self.note.is_empty() {
+                    if let Some(progress) = self.backup.progress() {
+                        ui.label(theme::muted("·"));
+                        ui.label(RichText::new(progress).size(12.0).color(theme::ACCENT));
+                        if icons::icon_button(ui, Icon::Close, "Stop the backup").clicked() {
+                            self.backup.cancel();
+                        }
+                    } else if let Some(hint) = self.backup.overdue() {
+                        ui.label(theme::muted("·"));
+                        if ui.add(Button::new(theme::muted(hint)).frame(false)).on_hover_text("Open Backup").clicked() {
+                            self.backup.open = true;
+                        }
+                    }
+                    if let Some(r) = &self.exporting {
+                        let (at, total) = r.progress();
+                        ui.label(theme::muted("·"));
+                        ui.label(RichText::new(format!("Exporting {at} of {total}…")).size(12.0).color(theme::ACCENT));
+                        if icons::icon_button(ui, Icon::Close, "Stop exporting").clicked() {
+                            r.cancel();
+                        }
+                    } else if let Some((batch, _)) = self.undo.as_ref().filter(|(_, at)| at.elapsed().as_secs() < 20) {
+                        let n = batch.len();
+                        let undoable = batch.iter().all(|(_, t)| t.can_undo());
+                        ui.label(theme::muted("·"));
+                        let what = if n == 1 { batch[0].0.name.clone() } else { format!("{n} photos") };
+                        ui.label(RichText::new(format!("Moved {what} to the Trash")).size(12.0));
+                        if undoable {
+                            if icons::button(ui, Some(Icon::Undo), "Undo", icons::Kind::Ghost).on_hover_text("Put them back (Ctrl+Z)").clicked() {
+                                self.undo_trash();
+                            }
+                        } else {
+                            ui.label(theme::muted("(restore from the Recycle Bin)"));
+                        }
+                        ui.ctx().request_repaint_after(std::time::Duration::from_secs(20));
+                    } else if self.trashing.is_some() {
+                        ui.label(theme::muted("·"));
+                        ui.spinner();
+                        ui.label(theme::muted("Moving to the Trash…"));
+                    } else if !self.note.is_empty() {
                         ui.label(theme::muted("·"));
                         ui.label(theme::muted(&self.note));
                     }
                     let ctx = ui.ctx().clone();
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        // These act on the grid, which the Duplicates screen covers.
+                        if self.dupes.open {
+                            return;
+                        }
                         let n = self.picked.len();
                         if n > 1 {
                             let ids = self.targets();
-                            if ui.small_button("Clear").clicked() {
+                            if icons::icon_button(ui, Icon::Close, "Clear the selection (Esc)").clicked() {
                                 self.clear_selection();
                             }
-                            if ui.small_button("Export").clicked() {
+                            let compact = ui.available_width() < 620.0;
+                            let trash = icons::adaptive_button(ui, Icon::Trash, "Move to Trash", "Delete key · Undo with Ctrl+Z", compact, icons::Kind::Secondary);
+                            if trash.clicked() {
+                                self.request_trash(&ctx, ids.clone());
+                            }
+                            if icons::adaptive_button(ui, Icon::Export, "Export", "Save copies of these photos", compact, icons::Kind::Secondary).clicked() {
                                 self.export_many(&ctx, &ids);
                             }
-                            if ui.small_button("Rotate right").clicked() {
+                            icons::toolbar_separator(ui);
+                            if icons::icon_button(ui, Icon::RotateRight, "Rotate right").clicked() {
                                 self.rotate_many(&ids, 1);
                             }
-                            if ui.small_button("Rotate left").clicked() {
+                            if icons::icon_button(ui, Icon::RotateLeft, "Rotate left").clicked() {
                                 self.rotate_many(&ids, 3);
                             }
-                            if ui.small_button("Star").clicked() {
+                            if icons::icon_button(ui, Icon::Star, "Star or unstar (S)").clicked() {
                                 self.star_many(&ids);
                             }
                             ui.label(RichText::new(format!("{n} selected")).size(12.5).color(theme::ACCENT));
                         } else {
-                            if ui.small_button("Select all").on_hover_text("Ctrl+A").clicked() {
+                            if icons::icon_button(ui, Icon::SelectAll, "Select all (Ctrl+A)").clicked() {
                                 self.select_all();
                             }
                             if let Some(p) = self.selected.and_then(|id| self.by_id.get(&id)).map(|&i| &self.photos[i]) {
@@ -676,24 +1063,51 @@ impl App {
             });
     }
 
+    fn dupes_screen(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        let folder = self.current_group.filter(|_| self.by_folder).and_then(|g| self.groups.get(g)).map(|g| {
+            (g.name.clone(), g.items.iter().map(|&i| self.photos[i].id).collect())
+        });
+        let selection = if self.picked.len() > 1 { self.targets() } else { Vec::new() };
+        let shared = dupes_ui::Shared {
+            photos: &self.photos,
+            by_id: &self.by_id,
+            textures: &mut self.textures,
+            pending: &mut self.pending,
+            failed: &self.failed,
+            thumbs: &self.thumbs,
+            infos: &mut self.infos,
+            frame: self.frame,
+            trashing: self.trashing.is_some(),
+            modal: self.confirm_trash.is_some() || self.show_about || self.show_folders || self.backup.open,
+        };
+        match self.dupes.show(ui, shared, &dupes_ui::Choices { folder, selection }) {
+            dupes_ui::Action::None => {}
+            dupes_ui::Action::Open(id) => self.open_viewer(&ctx, id),
+            dupes_ui::Action::Trash(ids) => self.request_trash(&ctx, ids),
+            dupes_ui::Action::Undo => self.undo_trash(),
+        }
+    }
+
     fn folder_list(&mut self, ui: &mut egui::Ui) {
         egui::Panel::left("folders")
             .default_size(236.0)
             .min_size(170.0)
-            .frame(Frame::new().fill(theme::PANEL).inner_margin(Margin::symmetric(10, 12)))
+            .frame(Frame::new().fill(theme::PANEL).inner_margin(Margin { left: 8, right: 8, top: 12, bottom: 8 }))
             .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 2.0;
                 let stars = self.photos.iter().filter(|p| p.star).count();
-                ui.label(theme::muted("LIBRARY"));
-                if ui.add(Button::selectable(!self.starred_only, format!("All photos   {}", self.photos.len()))).clicked() {
+                side_heading(ui, "Library");
+                if side_row(ui, Icon::Photos, "All photos", self.photos.len(), !self.starred_only, true).clicked() {
                     self.starred_only = false;
                     self.groups_dirty = true;
                 }
-                if ui.add(Button::selectable(self.starred_only, format!("Starred   {stars}"))).clicked() {
+                if side_row(ui, Icon::Star, "Starred", stars, self.starred_only, true).clicked() {
                     self.starred_only = true;
                     self.groups_dirty = true;
                 }
-                ui.add_space(12.0);
-                ui.label(theme::muted("FOLDERS"));
+                ui.add_space(theme::S3);
+                side_heading(ui, "Folders");
                 egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                     // A soft pill behind the folder in view; it glides when that changes.
                     let pill = ui.painter().add(egui::Shape::Noop);
@@ -704,14 +1118,7 @@ impl App {
                     for (folder, fname, fcount) in &self.side_folders {
                         let gi = self.groups.iter().position(|g| &g.folder == folder);
                         let here = gi.is_some() && self.current_group == gi;
-                        let name = RichText::new(fname).color(if here { Color32::WHITE } else { theme::TEXT });
-                        let count = RichText::new(format!("   {fcount}")).color(if here { theme::ACCENT } else { theme::MUTED });
-                        let mut job = egui::text::LayoutJob::default();
-                        name.append_to(&mut job, ui.style(), egui::FontSelection::Default, Align::Center);
-                        count.append_to(&mut job, ui.style(), egui::FontSelection::Default, Align::Center);
-                        let resp = ui
-                            .add(Button::selectable(false, job).truncate())
-                            .on_hover_text(folder.as_str());
+                        let resp = side_row(ui, Icon::Folder, fname, *fcount, here, false).on_hover_text(folder.as_str());
                         if here {
                             target = Some(resp.rect);
                             if changed {
@@ -739,7 +1146,7 @@ impl App {
                         let rect = Rect::from_min_size(pos2(r.left(), top + y), vec2(r.width(), h));
                         ui.painter().set(
                             pill,
-                            egui::Shape::rect_filled(rect, 6.0, theme::ACCENT.gamma_multiply(0.16)),
+                            egui::Shape::rect_filled(rect, theme::RADIUS, theme::ACCENT.gamma_multiply(0.16)),
                         );
                     }
                 });
@@ -753,17 +1160,17 @@ impl App {
         egui::Panel::right("info")
             .default_size(260.0)
             .min_size(220.0)
-            .frame(Frame::new().fill(theme::PANEL).inner_margin(Margin::symmetric(16, 14)))
+            .frame(Frame::new().fill(theme::PANEL).inner_margin(Margin { left: 16, right: 8, top: 8, bottom: 12 }))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Info").size(16.0).color(theme::ACCENT));
+                    ui.label(RichText::new("Info").size(16.0).strong());
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.small_button("Close").clicked() {
+                        if icons::icon_button(ui, Icon::Close, "Close details (I)").clicked() {
                             self.show_info = false;
                         }
                     });
                 });
-                ui.add_space(8.0);
+                ui.add_space(theme::S2);
                 let n = self.picked.len();
                 if n > 1 {
                     ui.label(format!("{n} photos selected"));
@@ -772,7 +1179,8 @@ impl App {
                     return;
                 }
                 let Some(i) = self.selected.and_then(|id| self.by_id.get(&id)).copied() else {
-                    ui.label(theme::muted("Select a photo to see its size, camera and more."));
+                    ui.add_space(theme::S4);
+                    icons::empty_state(ui, Icon::Info, "No photo selected", "Click a photo to see its size, camera and more.");
                     return;
                 };
                 let p = &self.photos[i];
@@ -781,9 +1189,9 @@ impl App {
                     ui.add(egui::Label::new(RichText::new(&p.name).size(14.5).strong()).wrap());
                     ui.add_space(10.0);
                     let row = |ui: &mut egui::Ui, k: &str, v: String| {
-                        ui.label(theme::muted(k.to_uppercase()).size(10.5));
+                        ui.label(theme::section(k));
                         ui.add(egui::Label::new(v).wrap());
-                        ui.add_space(6.0);
+                        ui.add_space(theme::S2);
                     };
                     row(ui, "Taken", pretty_date(&p.taken));
                     if inf.width > 0 {
@@ -828,12 +1236,12 @@ impl App {
                     if p.star {
                         row(ui, "Star", "Starred".into());
                     }
-                    ui.add_space(4.0);
-                    ui.horizontal(|ui| {
-                        if ui.button("Show in folder").clicked() {
+                    ui.add_space(theme::S1);
+                    ui.horizontal_wrapped(|ui| {
+                        if icons::icon_text_button(ui, Icon::FolderOpen, "Show in folder").clicked() {
                             open_link(&p.folder);
                         }
-                        if ui.button("Copy path").clicked() {
+                        if icons::icon_button_kind(ui, Icon::Copy, "Copy the file's path", icons::Kind::Secondary).clicked() {
                             ui.ctx().copy_text(p.path.to_string_lossy().into_owned());
                         }
                     });
@@ -856,14 +1264,29 @@ impl App {
         }
         egui::CentralPanel::default().frame(Frame::new().fill(theme::BG)).show(ui, |ui| {
             if self.groups.is_empty() {
-                let text = if self.scan_rx.is_some() {
-                    "Looking for photos…"
+                ui.add_space((ui.available_height() * 0.3).max(theme::S4));
+                if self.scan_rx.is_some() {
+                    icons::empty_state(ui, Icon::Search, "Looking for photos…", "They appear here as they are found.");
                 } else if self.photos.is_empty() {
-                    "No photos in these folders yet."
+                    icons::empty_state(ui, Icon::FolderPlus, "No photos in these folders yet", "Add a folder that has photos in it, or drop one onto this window.");
+                    ui.add_space(theme::S3);
+                    ui.vertical_centered(|ui| {
+                        if icons::icon_text_button(ui, Icon::Folder, "Choose folders…").clicked() {
+                            self.show_folders = true;
+                        }
+                    });
                 } else {
-                    "No photos match."
-                };
-                ui.painter().text(ui.max_rect().center(), Align2::CENTER_CENTER, text, FontId::proportional(16.0), theme::MUTED);
+                    let help = if self.starred_only { "Nothing is starred here yet. Press S on a photo to star it." } else { "Try a shorter word, or clear the search." };
+                    icons::empty_state(ui, Icon::Search, "No photos match", help);
+                    ui.add_space(theme::S3);
+                    ui.vertical_centered(|ui| {
+                        if icons::icon_text_button(ui, Icon::Photos, "Show all photos").clicked() {
+                            self.search.clear();
+                            self.starred_only = false;
+                            self.groups_dirty = true;
+                        }
+                    });
+                }
                 return;
             }
             let cell = self.cell;
@@ -942,9 +1365,9 @@ impl App {
                         }
                         None => (theme::TEXT, 0.0),
                     };
-                    painter.text(head + vec2(0.0, 16.0 + title_lift), Align2::LEFT_CENTER, &g.name, FontId::proportional(17.0), title_color);
+                    painter.text(head + vec2(0.0, 16.0 + title_lift), Align2::LEFT_CENTER, &g.name, FontId::proportional(18.0), title_color);
                     let sub = format!("{}  ·  {} photos", pretty_date(&g.newest), g.items.len());
-                    painter.text(head + vec2(0.0, 36.0), Align2::LEFT_CENTER, sub, FontId::proportional(11.5), theme::MUTED);
+                    painter.text(head + vec2(0.0, 37.0), Align2::LEFT_CENTER, sub, FontId::proportional(12.0), theme::MUTED);
 
                     for (k, &pi) in g.items.iter().enumerate() {
                         let y0 = top + HEADER + (k / cols) as f32 * (cell + GAP);
@@ -955,10 +1378,11 @@ impl App {
                         let rect = Rect::from_min_size(origin + vec2(x0, y0), vec2(cell, cell));
                         let p = &self.photos[pi];
                         let resp = ui.interact(rect, ui.scope_id().with(("thumb", p.id)), Sense::click());
-                        if resp.hovered() {
-                            painter.rect_filled(rect, 8.0, theme::HOVER);
-                            over_photo = true;
+                        let hover = ctx.animate_bool_with_time(resp.id.with("hover"), resp.hovered(), 0.16);
+                        if hover > 0.0 {
+                            painter.rect_filled(rect, theme::RADIUS, theme::HOVER.gamma_multiply(hover));
                         }
+                        over_photo |= resp.hovered();
                         let mut img_rect = rect.shrink(6.0);
                         let rise = arrive_t.map(|t| ease_out(((t - k.min(14) as f32 * 0.026) / 0.45).clamp(0.0, 1.0))).unwrap_or(1.0);
                         if let Some((tex, used)) = self.textures.get_mut(&p.id) {
@@ -970,10 +1394,11 @@ impl App {
                             let shown = img_rect.translate(vec2(0.0, (1.0 - rise) * 14.0)).shrink(img_rect.width() * (1.0 - rise) * 0.017);
                             painter.image(tex.id(), shown, full, Color32::WHITE.gamma_multiply(rise));
                         } else if self.failed.contains(&p.id) {
-                            painter.rect_filled(img_rect, 6.0, theme::CARD);
-                            painter.text(img_rect.center(), Align2::CENTER_CENTER, "can't open", FontId::proportional(11.0), theme::MUTED);
+                            painter.rect_filled(img_rect, theme::RADIUS_SM, theme::CARD);
+                            icons::paint(&painter, Rect::from_center_size(img_rect.center() - vec2(0.0, 9.0), vec2(20.0, 20.0)), Icon::Warning, theme::MUTED);
+                            painter.text(img_rect.center() + vec2(0.0, 14.0), Align2::CENTER_CENTER, "Can't open", FontId::proportional(11.5), theme::MUTED);
                         } else {
-                            painter.rect_filled(img_rect, 6.0, theme::CARD);
+                            painter.rect_filled(img_rect, theme::RADIUS_SM, theme::CARD);
                             let asked = self.pending.get(&p.id).is_some_and(|t| now.duration_since(*t) < Duration::from_secs(4));
                             if !asked {
                                 self.pending.insert(p.id, now);
@@ -982,14 +1407,14 @@ impl App {
                         }
                         let picked = self.picked.contains(&p.id);
                         if picked {
-                            painter.rect_filled(rect, 8.0, theme::ACCENT.gamma_multiply(0.16));
+                            painter.rect_filled(rect, theme::RADIUS, theme::ACCENT.gamma_multiply(0.16));
                             let width = if self.selected == Some(p.id) { 2.5 } else { 1.5 };
                             painter.rect_stroke(img_rect.expand(3.0), 5.0, Stroke::new(width, theme::ACCENT), StrokeKind::Outside);
                         }
                         if p.star {
                             let c = img_rect.right_bottom() - vec2(13.0, 13.0);
-                            painter.circle_filled(c, 10.0, Color32::from_black_alpha(140));
-                            theme::paint_star(&painter, c, 6.5, theme::ACCENT);
+                            painter.circle_filled(c, 10.0, Color32::from_black_alpha(150));
+                            icons::paint_star(&painter, c, 6.0, theme::ACCENT);
                         }
                         if resp.clicked() {
                             clicked = Some(Some(p.id));
@@ -1000,39 +1425,46 @@ impl App {
                         let (id, star) = (p.id, p.star);
                         let many = picked && n_picked > 1;
                         resp.context_menu(|ui| {
-                            ui.set_min_width(190.0);
+                            ui.set_min_width(230.0);
                             let what = if many { format!(" {n_picked} photos") } else { String::new() };
-                            if !many && ui.button("Open").clicked() {
+                            if !many && icons::menu_item(ui, Some(Icon::Photo), "Open", "Enter").clicked() {
                                 menu = Some(Menu::Open(id));
                             }
                             let star_text = if many { format!("Star{what}") } else if star { "Remove star".into() } else { "Star".into() };
-                            if ui.button(star_text).clicked() {
+                            let star_icon = if star && !many { Icon::StarFilled } else { Icon::Star };
+                            if icons::menu_item(ui, Some(star_icon), &star_text, "S").clicked() {
                                 menu = Some(Menu::Star);
                             }
-                            ui.separator();
-                            if ui.button(format!("Rotate left{what}")).clicked() {
+                            icons::menu_separator(ui);
+                            if icons::menu_item(ui, Some(Icon::RotateLeft), &format!("Rotate left{what}"), "").clicked() {
                                 menu = Some(Menu::Rotate(3));
                             }
-                            if ui.button(format!("Rotate right{what}")).clicked() {
+                            if icons::menu_item(ui, Some(Icon::RotateRight), &format!("Rotate right{what}"), "").clicked() {
                                 menu = Some(Menu::Rotate(1));
                             }
-                            if ui.button(format!("Export a copy{}", if many { format!(" of{what}") } else { String::new() })).clicked() {
+                            let export = format!("Export a copy{}", if many { format!("… of{what}") } else { String::new() });
+                            if icons::menu_item(ui, Some(Icon::Export), &export, "").clicked() {
                                 menu = Some(Menu::Export);
                             }
-                            ui.separator();
+                            icons::menu_separator(ui);
                             if !many {
-                                if ui.button("Show in folder").clicked() {
+                                if icons::menu_item(ui, Some(Icon::FolderOpen), "Show in folder", "").clicked() {
                                     menu = Some(Menu::ShowFolder(id));
                                 }
-                                if ui.button("Copy path").clicked() {
+                                if icons::menu_item(ui, Some(Icon::Copy), "Copy path", "").clicked() {
                                     menu = Some(Menu::CopyPath(id));
                                 }
                             }
-                            if ui.button("Properties").clicked() {
+                            if icons::menu_item(ui, Some(Icon::Info), "Properties", "I").clicked() {
                                 menu = Some(Menu::Info);
                             }
-                            if ui.button("Select all").clicked() {
+                            if icons::menu_item(ui, Some(Icon::SelectAll), "Select all", "Ctrl+A").clicked() {
                                 menu = Some(Menu::SelectAll);
+                            }
+                            icons::menu_separator(ui);
+                            let trash = format!("Move to Trash{what}");
+                            if icons::menu_item_danger(ui, Icon::Trash, &trash, "Del").on_hover_text("Undo with Ctrl+Z").clicked() {
+                                menu = Some(Menu::Trash);
                             }
                             if menu.is_some() {
                                 ui.close();
@@ -1136,10 +1568,22 @@ impl App {
             }
             Some(Menu::Info) => self.show_info = true,
             Some(Menu::SelectAll) => self.select_all(),
+            Some(Menu::Trash) => self.request_trash(&ctx, self.targets()),
             None => {}
         }
         let typing = ctx.memory(|m| m.focused().is_some());
-        if !typing {
+        let dialog = self.confirm_trash.is_some() || self.export_dialog.is_some();
+        if !typing && !dialog {
+            let (del, undo) = ctx.input(|i| {
+                let del = i.key_pressed(Key::Delete) || (i.key_pressed(Key::Backspace) && i.modifiers.command);
+                (del, i.key_pressed(Key::Z) && i.modifiers.command && !i.modifiers.shift)
+            });
+            if del && self.confirm_trash.is_none() {
+                self.request_trash(&ctx, self.targets());
+            }
+            if undo {
+                self.undo_trash();
+            }
             let (enter, star, all, esc, info) = ctx.input(|i| {
                 (
                     i.key_pressed(Key::Enter),
@@ -1177,31 +1621,43 @@ impl App {
         }
         let mut open = true;
         egui::Window::new("About Photoloft")
-            .open(&mut open)
+            .title_bar(false)
             .collapsible(false)
             .resizable(false)
+            .frame(theme::dialog_frame())
             .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
             .show(ctx, |ui| {
                 ui.set_width(320.0);
+                ui.allocate_ui_with_layout(vec2(ui.available_width(), 0.0), Layout::right_to_left(Align::Min), |ui| {
+                    if icons::icon_button(ui, Icon::Close, "Close (Esc)").clicked() {
+                        open = false;
+                    }
+                });
                 ui.vertical_centered(|ui| {
-                    ui.add_space(4.0);
-                    ui.label(RichText::new("Photoloft").size(22.0).color(theme::ACCENT));
+                    let (r, _) = ui.allocate_exact_size(vec2(64.0, 64.0), Sense::hover());
+                    ui.painter().circle_filled(r.center(), 32.0, theme::ACCENT.gamma_multiply(0.14));
+                    icons::paint(ui.painter(), Rect::from_center_size(r.center(), vec2(30.0, 30.0)), Icon::Photos, theme::ACCENT);
+                    ui.add_space(theme::S2);
+                    ui.label(RichText::new("Photoloft").size(22.0).strong());
                     ui.label(theme::muted(format!("Version {}", env!("CARGO_PKG_VERSION"))));
-                    ui.add_space(8.0);
+                    ui.add_space(theme::S2);
                     ui.label("Your photos, at home on your computer.");
                     ui.label(theme::muted("A love letter to Picasa. Free and open source (MIT)."));
-                    ui.add_space(14.0);
-                    if ui.add(Button::new("Star on GitHub").min_size(egui::vec2(200.0, 30.0))).clicked() {
+                    ui.add_space(theme::S3);
+                    if icons::button_sized(ui, Some(Icon::Star), "Star on GitHub", icons::Kind::Primary, 220.0).clicked() {
                         open_link("https://github.com/saikatnjm/photoloft");
                     }
-                    ui.add_space(6.0);
-                    if ui.add(Button::new("Buy me a coffee").min_size(egui::vec2(200.0, 30.0))).clicked() {
+                    ui.add_space(theme::S2);
+                    if icons::button_sized(ui, Some(Icon::Coffee), "Buy me a coffee", icons::Kind::Secondary, 220.0).clicked() {
                         open_link("https://buymeacoffee.com/njmsaikat");
                     }
-                    ui.add_space(10.0);
+                    ui.add_space(theme::S3);
                     ui.label(theme::muted("Not affiliated with Google."));
                 });
             });
+        if ctx.input(|i| i.key_pressed(Key::Escape)) {
+            open = false;
+        }
         if !open {
             self.show_about = false;
         }
@@ -1215,31 +1671,67 @@ impl App {
         let mut remove = None;
         let mut add = false;
         egui::Window::new("Folders Photoloft watches")
-            .open(&mut open)
+            .title_bar(false)
             .collapsible(false)
             .resizable(false)
-            .default_width(480.0)
+            .frame(theme::dialog_frame())
             .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
             .show(ctx, |ui| {
-                ui.label("Photoloft shows the photos in these folders and all their subfolders. Files stay where they are.");
-                ui.add_space(8.0);
-                for root in self.lib.roots() {
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new(&root).monospace());
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if ui.small_button("Remove").clicked() {
-                                remove = Some(root.clone());
-                            }
+                ui.set_width(480.0);
+                ui.horizontal(|ui| {
+                    let (r, _) = ui.allocate_exact_size(vec2(22.0, icons::HIT), Sense::hover());
+                    icons::paint(ui.painter(), Rect::from_center_size(r.center(), vec2(20.0, 20.0)), Icon::Folder, theme::ACCENT);
+                    ui.label(RichText::new("Folders Photoloft watches").size(18.0).strong());
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if icons::icon_button(ui, Icon::Close, "Close (Esc)").clicked() {
+                            open = false;
+                        }
+                    });
+                });
+                ui.add_space(theme::S1);
+                ui.label(theme::muted("Photoloft shows the photos in these folders and all their subfolders. Files stay where they are.").size(13.0));
+                ui.add_space(theme::S3);
+                let roots = self.lib.roots();
+                if roots.is_empty() {
+                    ui.label(theme::muted("No folders yet. Add one below."));
+                }
+                for root in roots {
+                    Frame::new().fill(theme::CARD).corner_radius(theme::RADIUS).inner_margin(Margin { left: 12, right: 4, top: 4, bottom: 4 }).show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            let (r, _) = ui.allocate_exact_size(vec2(16.0, icons::HIT), Sense::hover());
+                            icons::paint(ui.painter(), Rect::from_center_size(r.center(), vec2(15.0, 15.0)), Icon::Folder, theme::MUTED);
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if icons::icon_button(ui, Icon::Close, "Stop watching this folder (files are not touched)").clicked() {
+                                    remove = Some(root.clone());
+                                }
+                                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                                    ui.add(egui::Label::new(RichText::new(&root).size(13.0)).truncate()).on_hover_text(&root);
+                                });
+                            });
                         });
                     });
+                    ui.add_space(theme::S1);
                 }
-                ui.add_space(8.0);
+                ui.add_space(theme::S3);
+                ui.label(theme::section("Add a folder"));
+                ui.add_space(theme::S1);
                 ui.horizontal(|ui| {
-                    let field = ui.add(TextEdit::singleline(&mut self.add_path).desired_width(340.0).hint_text("Folder path"));
-                    add = ui.button("Add folder").clicked() || (field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)));
+                    let w = ui.available_width() - 132.0;
+                    let field = ui.add(
+                        TextEdit::singleline(&mut self.add_path)
+                            .desired_width(w)
+                            .min_size(vec2(w, icons::HIT))
+                            .hint_text("Folder path"),
+                    );
+                    add = icons::button_sized(ui, Some(Icon::FolderPlus), "Add folder", icons::Kind::Primary, 120.0).clicked()
+                        || (field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)));
                 });
+                ui.add_space(theme::S2);
                 ui.label(theme::muted("Tip: you can also drop a folder onto the window."));
             });
+        if ctx.input(|i| i.key_pressed(Key::Escape)) && ctx.memory(|m| m.focused().is_none()) {
+            open = false;
+        }
         self.show_folders = open;
         if add {
             let path = self.add_path.clone();
@@ -1258,6 +1750,15 @@ impl App {
 }
 
 impl eframe::App for App {
+    /// Also runs while the window is hidden, so a backup finishes and starts on time.
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if let Some(note) = self.backup.poll(&self.lib) {
+            self.note = note;
+        }
+        let ready = self.scan_rx.is_none() && self.shot.is_none();
+        self.backup.auto(ctx, &self.lib, &self.photos, ready);
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.frame += 1;
@@ -1265,10 +1766,15 @@ impl eframe::App for App {
         if self.groups_dirty {
             self.rebuild_groups();
         }
-        if self.viewer.is_some() {
+        if self.slideshow.is_some() {
+            self.slideshow_ui(ui);
+        } else if self.viewer.is_some() {
             self.viewer_ui(ui);
         } else if self.photos.is_empty() && self.lib.roots().is_empty() {
             self.welcome_ui(ui);
+        } else if self.dupes.open {
+            self.status_bar(ui);
+            self.dupes_screen(ui);
         } else {
             self.top_bar(ui);
             self.status_bar(ui);
@@ -1277,7 +1783,10 @@ impl eframe::App for App {
             self.grid(ui);
         }
         self.folders_window(&ctx);
+        self.export_window(&ctx);
+        self.backup.window(&ctx, &self.lib, &self.photos);
         self.about_window(&ctx);
+        self.confirm_trash_window(&ctx);
         if !(self.over_photo && self.viewer.is_none()) {
             hand_over_clickable(&ctx);
         }
@@ -1333,7 +1842,47 @@ fn open_link(url: &str) {
     }
 }
 
+/// A small upper-case group title in the sidebar.
+fn side_heading(ui: &mut egui::Ui, text: &str) {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::hover());
+    ui.painter().text(pos2(rect.left() + 10.0, rect.center().y), Align2::LEFT_CENTER, text.to_uppercase(), FontId::proportional(11.0), theme::MUTED);
+}
+
+/// A sidebar row: icon, name (cut short with "…" if long), count on the right.
+/// `lit` marks the current one; `fill` paints its soft coral pill (folders get a gliding one instead).
+fn side_row(ui: &mut egui::Ui, icon: Icon, name: &str, count: usize, lit: bool, fill: bool) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
+    if !ui.is_rect_visible(rect) {
+        return resp;
+    }
+    let t = ui.ctx().animate_bool_with_time(resp.id.with("hover"), resp.hovered(), 0.16);
+    let p = ui.painter();
+    if lit && fill {
+        p.rect_filled(rect, theme::RADIUS, theme::ACCENT.gamma_multiply(0.16));
+    } else if t > 0.0 {
+        p.rect_filled(rect, theme::RADIUS, theme::HOVER.gamma_multiply(t));
+    }
+    if resp.has_focus() {
+        p.rect_stroke(rect, theme::RADIUS, Stroke::new(1.5, theme::ACCENT), StrokeKind::Inside);
+    }
+    let (fg, icon_c, count_c) = if lit { (Color32::WHITE, theme::ACCENT, theme::ACCENT) } else { (theme::TEXT, theme::MUTED, theme::MUTED) };
+    icons::paint(p, Rect::from_min_size(pos2(rect.left() + 10.0, rect.center().y - 7.5), vec2(15.0, 15.0)), icon, icon_c);
+    let count_g = p.layout_no_wrap(count.to_string(), FontId::proportional(12.0), count_c);
+    let count_w = count_g.size().x;
+    p.galley(pos2(rect.right() - 10.0 - count_w, rect.center().y - count_g.size().y / 2.0), count_g, count_c);
+    let max_w = rect.width() - 34.0 - count_w - 18.0;
+    let mut job = egui::text::LayoutJob::simple_singleline(name.to_owned(), FontId::proportional(13.5), fg);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(max_w.max(10.0));
+    let g = p.layout_job(job);
+    p.galley(pos2(rect.left() + 34.0, rect.center().y - g.size().y / 2.0), g, fg);
+    resp
+}
+
 /// What a right-click menu item asked for (applied after the grid is drawn).
+/// Each photo sent to the Trash, and how it went.
+type TrashDone = Vec<(Photo, Result<trash::Trashed, String>)>;
+
 enum Menu {
     Open(i64),
     Star,
@@ -1343,6 +1892,7 @@ enum Menu {
     CopyPath(i64),
     Info,
     SelectAll,
+    Trash,
 }
 
 fn ease_in_out(t: f32) -> f32 {

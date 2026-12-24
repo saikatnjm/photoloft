@@ -4,13 +4,20 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod backup;
+mod dupes;
+mod dupes_ui;
 mod edits;
+mod export;
+mod icons;
 mod info;
 mod library;
 mod paths;
 mod picasa;
+mod slideshow;
 mod theme;
 mod thumbs;
+mod trash;
 mod viewer;
 
 use eframe::egui;

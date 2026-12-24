@@ -21,39 +21,92 @@
     return f.join(" ") || "none";
   }
 
+  /* ---- icons: the app's line icons (src/icons.rs), 16px grid, 1.6px round strokes ---- */
+  var ICONS = {
+    back: '<path d="M13 8H3M7.5 3.5 3 8l4.5 4.5"/>',
+    prev: '<path d="M10 3.5 5.5 8l4.5 4.5"/>',
+    next: '<path d="M6 3.5 10.5 8 6 12.5"/>',
+    star: '<path d="M8 2.2 9.77 6.17 14.09 6.62 10.86 9.53 11.76 13.78 8 11.61 4.24 13.78 5.14 9.53 1.91 6.62 6.23 6.17Z"/>',
+    rotl: '<path d="M3 8.8A5 5 0 1 0 8.87 3.88M11.1 1.9 8.87 3.88 10.3 6.5"/>',
+    rotr: '<path d="M13 8.8A5 5 0 1 1 7.13 3.88M4.9 1.9 7.13 3.88 5.7 6.5"/>',
+    undo: '<path d="M3.5 6H10a3.5 3.5 0 0 1 0 7H5.5M6 3.5 3.5 6 6 8.5"/>',
+    trash: '<path d="M2.8 4.5h10.4M6.2 4.5V2.7h3.6v1.8M4.3 4.5 5 13.3h6l.7-8.8M6.9 7.2v3.6M9.1 7.2v3.6"/>',
+    exp: '<path d="M5.5 6.5h-2v7h9v-7h-2M8 10V2.5M5.5 5 8 2.5 10.5 5"/>',
+    info: '<circle cx="8" cy="8" r="6.2"/><path d="M8 7.6v3.6M8 5.1h.01"/>',
+    full: '<path d="M2.8 6.2V2.8h3.4M9.8 2.8h3.4v3.4M13.2 9.8v3.4H9.8M6.2 13.2H2.8V9.8"/>',
+    play: '<path fill="currentColor" d="M5.2 3.3 12.8 8l-7.6 4.7Z"/>',
+    pause: '<path d="M5.6 4v8M10.4 4v8"/>',
+    backup: '<path d="M4.5 12.5h7a2.75 2.75 0 0 0 0-5.5A3.75 3.75 0 0 0 4.1 7.5a2.5 2.5 0 0 0 .4 5ZM8 12.5V8.4M6.3 10.1 8 8.4l1.7 1.7"/>',
+    dupes: '<path d="M5.6 10.4h-3V2.6h7.8v3"/><rect x="5.6" y="5.6" width="7.8" height="7.8" rx="1.6"/>',
+    folder: '<path d="M2.3 3.7h4l1.6 1.8h5.8v7.3H2.3Z"/>',
+    photos: '<rect x="2" y="5" width="10" height="8.5" rx="1.5"/><path d="M4.5 2.8H13a1 1 0 0 1 1 1V11M3 12.5l3-3 2 2 1.5-1.5 2 2"/>',
+    search: '<circle cx="7" cy="7" r="4.4"/><path d="m10.3 10.3 3.2 3.2"/>',
+    sort: '<path d="M2.8 4.5h10.4M2.8 8h7.4M2.8 11.5h4.4"/>',
+    close: '<path d="m4 4 8 8M12 4l-8 8"/>',
+    crop: '<path d="M4.5 1.8v9.7h9.7M1.8 4.5h9.7v9.7"/>',
+    more: '<path stroke-width="2.4" d="M3.4 8h.01M8 8h.01M12.6 8h.01"/>',
+    spark: '<path d="M6.5 3 7.9 7.1 12 8.5 7.9 9.9 6.5 14 5.1 9.9 1 8.5 5.1 7.1ZM12.5 1.8v3.4M10.8 3.5h3.4"/>',
+    sun: '<circle cx="8" cy="8" r="2.8"/><path d="M8 1.5v1.6M8 12.9v1.6M1.5 8h1.6M12.9 8h1.6M3.4 3.4l1.1 1.1M11.5 11.5l1.1 1.1M12.6 3.4l-1.1 1.1M4.5 11.5l-1.1 1.1"/>',
+    photo: '<rect x="2.2" y="2.8" width="11.6" height="10.4" rx="1.6"/><path d="m3 11.5 3.5-3.5 2.5 2.5 1.5-1.5 2.5 2.5M10.6 5.6h.01"/>'
+  };
+  function ic(n) { return '<svg class="ic ic-' + n + '" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">' + ICONS[n] + '</svg>'; }
+  // a button: icon only (label becomes its accessible name) or icon + word
+  function btn(id, icon, tip, word, cls, attr) {
+    return '<button type="button" class="pl-b ' + (cls || "") + (word ? "" : " io") + '" id="' + id + '" title="' + tip + '"' +
+      (word ? ' aria-label="' + word + '"' : ' aria-label="' + tip.replace(/ \(.*\)$/, "") + '"') + (attr || "") + '>' +
+      ic(icon) + (word ? '<span class="lb">' + word + '</span>' : "") + '</button>';
+  }
+
   root.innerHTML =
     '<div class="pl-win"><div class="pl-title"><span class="dots" aria-hidden="true"><i></i><i></i><i></i></span>Photoloft</div>' +
     '<div class="pl-app"><div class="pl-lib" id="pl-lib">' +
     '<div class="pl-top"><span class="pl-word">Photoloft</span>' +
-    '<input type="search" id="pl-q" placeholder="Search photos" aria-label="Search photos by name or folder">' +
-    '<button type="button" class="pl-b" id="pl-starred" aria-pressed="false">★ Starred</button>' +
-    '<label class="pl-size">Size <input type="range" id="pl-size" min="90" max="260" value="150" aria-label="Thumbnail size"></label></div>' +
+    '<span class="pl-search">' + ic("search") + '<input type="search" id="pl-q" placeholder="Search names and folders" aria-label="Search photos by name or folder"></span>' +
+    btn("pl-sort", "sort", "Sort photos", "Date taken", "gh opt", ' aria-haspopup="dialog"') +
+    btn("pl-starred", "star", "Show starred photos only", "", "gh", ' aria-pressed="false"') +
+    btn("pl-slide", "play", "Play these photos as a slideshow", "Slideshow", "pri") +
+    '<label class="pl-size" title="Thumbnail size (Ctrl + mouse wheel)">' + ic("photo") + '<input type="range" id="pl-size" min="90" max="260" value="150" aria-label="Thumbnail size">' + ic("photo") + '</label>' +
+    '<i class="pl-sep"></i>' +
+    btn("pl-backup", "backup", "Copy your photos to a drive or folder", "Backup", "opt", ' aria-haspopup="dialog"') +
+    btn("pl-dupes", "dupes", "Find copies and near-copies", "Duplicates", "opt", ' aria-haspopup="dialog"') +
+    '<i class="pl-sep"></i>' +
+    btn("pl-ib", "info", "Photo details (I)", "", "gh", ' aria-pressed="false"') +
+    btn("pl-more", "more", "More", "", "gh", ' aria-haspopup="dialog"') +
+    '</div>' +
     '<div class="pl-body"><nav class="pl-side" aria-label="Library"><p class="pl-h">LIBRARY</p>' +
-    '<button type="button" id="pl-all"><span>All photos</span><em id="pl-nall">0</em></button>' +
-    '<button type="button" id="pl-nst"><span>Starred</span><em id="pl-nstar">0</em></button>' +
+    '<button type="button" id="pl-all">' + ic("photos") + '<span>All photos</span><em id="pl-nall">0</em></button>' +
+    '<button type="button" id="pl-nst">' + ic("star") + '<span>Starred</span><em id="pl-nstar">0</em></button>' +
     '<p class="pl-h">FOLDERS</p><div id="pl-folders"></div></nav>' +
-    '<div class="pl-main" id="pl-main" tabindex="-1"><div class="pl-skg" aria-label="Loading photos"></div></div></div>' +
-    '<div class="pl-status" aria-live="polite"><span id="pl-s1"></span><span id="pl-s2"></span></div></div>' +
+    '<div class="pl-main" id="pl-main" tabindex="-1"><div class="pl-skg" aria-label="Loading photos"></div></div>' +
+    '<aside class="pl-info" id="pl-info" aria-label="Photo details" hidden><div><b>Info</b>' + btn("pl-ix", "close", "Close details (I)", "", "gh") + '</div><dl id="pl-dl"></dl></aside></div>' +
+    '<div class="pl-status"><span id="pl-s1" aria-live="polite"></span><span class="pl-toast" role="status"><span id="pl-toast"></span>' +
+    '<button type="button" class="pl-b gh" id="pl-undo" title="Put it back (Ctrl+Z)" hidden>' + ic("undo") + '<span>Undo</span></button></span><span id="pl-s2"></span></div></div>' +
     '<div class="pl-view" id="pl-view" role="dialog" aria-label="Photo viewer" tabindex="-1" hidden>' +
-    '<div class="pl-vtop"><button type="button" class="pl-b" id="v-back">← Back to library</button>' +
+    '<div class="pl-vtop">' + btn("v-back", "back", "Back to library (Esc)", "", "gh") +
     '<span class="pl-vname"><b id="v-name"></b><small id="v-date"></small></span>' +
-    '<button type="button" class="pl-b" id="v-star" aria-pressed="false">☆ Star</button>' +
-    '<button type="button" class="pl-b" id="v-prev" aria-label="Previous photo">‹ Previous</button>' +
-    '<span class="pl-vcount" id="v-count"></span>' +
-    '<button type="button" class="pl-b" id="v-next" aria-label="Next photo">Next ›</button></div>' +
+    '<span class="pl-acts">' + btn("v-star", "star", "Star your favourites (S)", "", "gh", ' aria-pressed="false"') +
+    btn("f-l", "rotl", "Rotate left", "", "gh") + btn("f-r", "rotr", "Rotate right", "", "gh") +
+    btn("v-full", "full", "Fullscreen: photo only (F)", "", "gh", ' aria-pressed="false"') +
+    '<i class="pl-sep"></i>' + btn("v-slide", "play", "Play these photos full screen", "Slideshow", "opt") +
+    btn("v-export", "exp", "Save a copy", "Export", "pri opt", ' aria-haspopup="dialog"') +
+    btn("v-trash", "trash", "Move to Trash (Delete) · Undo with Ctrl+Z", "Trash", "opt") +
+    '<i class="pl-sep"></i>' + btn("v-prev", "prev", "Previous photo (←)", "", "gh") +
+    '<span class="pl-vcount" id="v-count"></span>' + btn("v-next", "next", "Next photo (→)", "", "gh") + '</span></div>' +
     '<div class="pl-vbody"><div class="pl-stage" id="v-stage"><img id="v-img" alt=""><span class="pl-zm" id="v-zm" hidden></span>' +
-    '<button type="button" class="pl-ba" id="v-ba" aria-label="Hold to see the original">Hold: before / after</button></div>' +
-    '<aside class="pl-fix" aria-label="Basic fixes"><p class="pl-h t">Basic fixes</p>' +
-    '<div class="r"><button type="button" class="pl-b" id="f-l">↺ Rotate left</button><button type="button" class="pl-b" id="f-r">↻ Rotate right</button></div>' +
-    '<button type="button" class="pl-b" id="f-lucky" aria-pressed="false">I\'m Feeling Lucky</button>' +
-    '<button type="button" class="pl-b" id="f-crop" aria-pressed="false">Crop</button>' +
-    '<p class="pl-h">FILL LIGHT</p><input type="range" id="f-fill" min="0" max="100" value="0" aria-label="Fill light">' +
-    '<p class="pl-h">EFFECTS</p><div class="r r3" id="f-fx" role="group" aria-label="Effects">' +
+    '<button type="button" class="pl-ba" id="v-ba" title="Hold to see the original" aria-label="Hold to see the original">Hold: before / after</button></div>' +
+    '<aside class="pl-fix" aria-label="Basic fixes"><p class="t">Basic fixes</p>' +
+    '<button type="button" class="pl-b" id="f-lucky" aria-pressed="false">' + ic("spark") + 'I\'m Feeling Lucky</button>' +
+    '<button type="button" class="pl-b" id="f-crop" aria-pressed="false">' + ic("crop") + 'Crop</button>' +
+    '<p class="pl-h">' + ic("sun") + 'FILL LIGHT</p><input type="range" id="f-fill" min="0" max="100" value="0" aria-label="Fill light">' +
+    '<p class="pl-h">EFFECTS</p><div class="r3" id="f-fx" role="group" aria-label="Effects">' +
     '<button type="button" class="pl-b" data-fx="" aria-pressed="true">Colour</button>' +
-    '<button type="button" class="pl-b" data-fx="bw" aria-pressed="false">Black &amp; white</button>' +
+    '<button type="button" class="pl-b" data-fx="bw" aria-pressed="false" title="Black and white">B &amp; W</button>' +
     '<button type="button" class="pl-b" data-fx="sepia" aria-pressed="false">Sepia</button></div>' +
-    '<button type="button" class="pl-b" id="f-undo">Undo all edits</button>' +
-    '<p class="pl-note">Edits live in Photoloft. Your original file is never changed.</p></aside></div></div></div></div>';
+    '<button type="button" class="pl-b undo" id="f-undo">' + ic("undo") + 'Undo all edits</button>' +
+    '<p class="pl-note">Edits live in Photoloft. Your original file is never changed.</p></aside></div></div>' +
+    '<div class="pl-show" id="pl-show" role="dialog" aria-label="Slideshow" tabindex="-1" hidden><img alt=""><img alt=""><div>' +
+    btn("s-play", "pause", "Pause (Space)", "", "gh") + btn("s-exit", "close", "Exit slideshow (Esc)", "", "gh") + '</div></div>' +
+    '</div><div class="pl-pop" id="pl-pop" role="dialog" tabindex="-1" hidden></div></div>';
 
   var lib = $("pl-lib"), main = $("pl-main"), view = $("pl-view"), vimg = $("v-img"), stage = $("v-stage");
   var qEl = $("pl-q"), stBtn = $("pl-starred");
@@ -72,24 +125,30 @@
         thumb: "demo/" + id + "-t.jpg", full: "demo/" + id + ".jpg", author: r.author, url: r.url,
         star: f.items.length % 6 === 2, e: newEdit(), f: f });
     });
-    out.sort(function (a, b) { return a.iso < b.iso ? 1 : a.iso > b.iso ? -1 : 0; });
     return out;
   }
 
+  var sortBy = "new"; // new, old (date taken) or name
+  function byName(a, b) { return a.name.localeCompare(b.name); }
   function render() {
     main.textContent = "";
     photos = [];
+    folders.sort(function (a, b) {
+      if (a.own || b.own) return a.own ? -1 : 1;
+      if (sortBy === "name") return byName(a, b);
+      return (a.iso < b.iso ? 1 : a.iso > b.iso ? -1 : 0) * (sortBy === "old" ? -1 : 1);
+    });
     folders.forEach(function (f) {
       var sec = el("section"), h = el("div", "pl-gh"), g = el("div", "pl-grid");
       h.appendChild(el("h3", null, f.name)); f.meta = el("span"); h.appendChild(f.meta);
-      f.items.forEach(function (p, i) {
+      f.items.slice().sort(sortBy === "name" ? byName : function () { return 0; }).forEach(function (p, i) {
         var b = el("button", "pl-cell"), im = new Image();
         b.style.setProperty("--i", Math.min(i, 14));
         b.type = "button"; b.tabIndex = -1; p.k = photos.push(p) - 1; b.dataset.k = p.k;
         im.alt = ""; im.loading = "lazy"; im.decoding = "async";
         im.width = 360; im.height = Math.round(360 * p.h / p.w); im.src = p.thumb;
         if (p.own) im.onload = function () { p.w = im.naturalWidth; p.h = im.naturalHeight; };
-        p.st = el("span", "st", "★"); p.st.setAttribute("aria-hidden", "true");
+        p.st = el("span", "st"); p.st.innerHTML = ic("star");
         b.appendChild(im); b.appendChild(p.st); g.appendChild(b); p.cell = b; p.img = im;
         applyThumb(p);
       });
@@ -98,12 +157,11 @@
     var fl = $("pl-folders"); fl.textContent = "";
     pill = el("div", "pl-pill"); pill.setAttribute("aria-hidden", "true"); fl.appendChild(pill); curF = null;
     folders.forEach(function (f) {
-      var b = el("button"); b.type = "button"; f.btn = b;
-      b.appendChild(el("span", null, f.name)); b.appendChild(el("em", null, String(f.items.length)));
+      var b = el("button"); b.type = "button"; f.btn = b; b.innerHTML = ic("folder");
+      b.appendChild(el("span", null, f.name)); f.num = el("em"); b.appendChild(f.num);
       b.onclick = function () { goFolder(f); };
       fl.appendChild(b);
     });
-    $("pl-nall").textContent = photos.length;
     if (!sel || photos.indexOf(sel) < 0) sel = photos[0] || null;
     refresh();
   }
@@ -116,20 +174,20 @@
   }
 
   function refresh() {
-    var q = qEl.value.trim().toLowerCase(), n = 0, stars = 0;
+    var q = qEl.value.trim().toLowerCase(), n = 0, stars = 0, all = 0;
     folders.forEach(function (f) {
-      var c = 0;
+      var c = 0, left = 0;
       f.items.forEach(function (p) {
-        p.ok = (!starOnly || p.star) && (!q || (p.name + " " + f.name).toLowerCase().indexOf(q) > -1);
-        p.cell.hidden = !p.ok; if (p.ok) c++; if (p.star) stars++;
+        p.ok = !p.gone && (!starOnly || p.star) && (!q || (p.name + " " + f.name).toLowerCase().indexOf(q) > -1);
+        p.cell.hidden = !p.ok; if (p.ok) c++; if (!p.gone) { left++; if (p.star) stars++; }
       });
-      f.sec.hidden = !c; n += c;
+      f.sec.hidden = !c; n += c; all += left; f.num.textContent = left;
       f.meta.textContent = (f.dl || (f.iso ? fmt(f.iso) : "")) + (f.dl || f.iso ? " · " : "") + plural(c, "photo");
     });
     var old = main.querySelector(".pl-msg"); if (old) old.remove();
     if (!n && photos.length) main.appendChild(el("p", "pl-msg", "No photos match."));
-    $("pl-nstar").textContent = stars;
-    $("pl-s1").textContent = plural(n, "photo") + " · " + stars + " starred";
+    $("pl-nstar").textContent = stars; $("pl-nall").textContent = all;
+    $("pl-s1").textContent = plural(n, "photo") + " · " + plural(folders.length, "folder");
     if (sel && !sel.ok) sel = vis()[0] || null;
     mark();
     $("pl-all").classList.toggle("on", !starOnly); $("pl-nst").classList.toggle("on", starOnly);
@@ -143,6 +201,7 @@
       else { p.cell.removeAttribute("aria-current"); p.cell.tabIndex = -1; }
     });
     $("pl-s2").textContent = sel ? sel.name : "";
+    details();
   }
 
   function select(p, focus) {
@@ -252,6 +311,8 @@
     if (/^(Arrow(Left|Right|Up|Down)|Home|End)$/.test(e.key)) { e.preventDefault(); move(e.key); }
     else if (e.key === "Enter") { e.preventDefault(); open(sel); }
     else if (e.key === "s" || e.key === "S") { e.preventDefault(); toggleStar(sel); }
+    else if (e.key === "i" || e.key === "I") { e.preventDefault(); toggleInfo(); }
+    else if (e.key === "Delete") { e.preventDefault(); trash(sel); if (sel) select(sel, true); }
   });
   qEl.addEventListener("input", refresh);
   stBtn.onclick = function () { starOnly = !starOnly; stBtn.setAttribute("aria-pressed", starOnly); refresh(); };
@@ -269,18 +330,19 @@
   /* ---- viewer ---- */
   function open(p) {
     if (!p) return;
-    vp = p; lib.inert = true; view.hidden = false; show(); view.focus({ preventScroll: true });
+    closePop(); vp = p; lib.inert = true; view.hidden = false; show(); view.focus({ preventScroll: true });
   }
   function close() {
     if (!vp) return;
-    var p = vp; vp = null; view.hidden = true; lib.inert = false; vimg.removeAttribute("src");
-    select(p, true);
+    closePop(); full(false); var p = vp; vp = null; view.hidden = true; lib.inert = false; vimg.removeAttribute("src");
+    select(p.ok ? p : sel, true);
   }
   function show() {
     var p = vp, l = vis(), i = l.indexOf(p), thumbOnly = p.thumb === p.full;
     $("v-name").textContent = p.name;
     $("v-date").textContent = (p.f.dl || (p.f.iso ? fmt(p.f.iso) : "")) + (p.f.dl || p.f.iso ? " · " : "") + p.f.name;
     $("v-count").textContent = (i + 1) + " of " + l.length;
+    $("v-prev").disabled = i <= 0; $("v-next").disabled = i >= l.length - 1;
     vimg.alt = p.name + " in " + p.f.name;
     vimg.classList.toggle("blur", !thumbOnly);
     zoom = 1; panX = panY = 0;
@@ -314,7 +376,7 @@
   function sync() {
     var p = vp, e = p.e, on = function (id, v) { $(id).setAttribute("aria-pressed", v ? "true" : "false"); };
     on("f-lucky", e.lucky); on("f-crop", e.crop); on("v-star", p.star);
-    $("v-star").textContent = p.star ? "★ Starred" : "☆ Star";
+    $("v-star").title = p.star ? "Starred: click to remove the star (S)" : "Star your favourites (S)";
     $("f-fill").value = Math.round(e.fill * 100);
     [].forEach.call($("f-fx").children, function (b) { b.setAttribute("aria-pressed", b.dataset.fx === e.fx ? "true" : "false"); });
     paint();
@@ -379,12 +441,126 @@
   view.addEventListener("keydown", function (e) {
     if (e.altKey || e.ctrlKey || e.metaKey) return;
     var t = e.target, typing = t.tagName === "INPUT";
-    if (e.key === "Escape") { e.preventDefault(); close(); }
+    if (e.key === "Escape") { e.preventDefault(); if (view.classList.contains("full")) full(false); else close(); }
+    else if (!typing && (e.key === "f" || e.key === "F")) { e.preventDefault(); full(!view.classList.contains("full")); }
+    else if (!typing && e.key === "Delete") { e.preventDefault(); trashShown(); }
     else if (!typing && e.key === "ArrowLeft") { e.preventDefault(); step(-1); }
     else if (!typing && e.key === "ArrowRight") { e.preventDefault(); step(1); }
     else if (!typing && (e.key === "s" || e.key === "S")) { e.preventDefault(); toggleStar(vp); }
   });
   var rt; window.addEventListener("resize", function () { clearTimeout(rt); rt = setTimeout(paint, 80); });
+
+  /* ---- fullscreen (photo only, inside the demo window) ---- */
+  function full(v) { view.classList.toggle("full", v); $("v-full").setAttribute("aria-pressed", v ? "true" : "false"); if (vp) paint(); }
+  $("v-full").onclick = function () { full(!view.classList.contains("full")); view.focus({ preventScroll: true }); };
+
+  /* ---- Trash and Undo (only hides the photo in this demo) ---- */
+  var bin = [];
+  function toast(t) { $("pl-toast").textContent = t; $("pl-undo").hidden = !bin.length; }
+  function trash(p) {
+    if (!p) return;
+    var l = vis(), i = l.indexOf(p);
+    p.gone = true; bin.push(p); if (sel === p) sel = l[i + 1] || l[i - 1] || null;
+    refresh(); toast("Moved to Trash");
+  }
+  function trashShown() {
+    var p = vp, l = vis(), i = l.indexOf(p), nx = l[i + 1] || l[i - 1];
+    trash(p);
+    if (nx) { vp = nx; show(); view.focus({ preventScroll: true }); } else close();
+  }
+  function undo() {
+    var p = bin.pop(); if (!p) return;
+    p.gone = false; sel = p; refresh(); toast("Put back");
+    if (vp) { vp = p.ok ? p : vp; show(); }
+  }
+  $("v-trash").onclick = trashShown;
+  $("pl-undo").onclick = function () { undo(); if (!vp && sel) select(sel, true); };
+  var win = root.querySelector(".pl-win");
+  win.addEventListener("keydown", function (e) {
+    if ((e.ctrlKey || e.metaKey) && !e.shiftKey && (e.key === "z" || e.key === "Z") && e.target.tagName !== "INPUT" && bin.length) { e.preventDefault(); undo(); }
+  });
+
+  /* ---- Info panel ---- */
+  function details() {
+    var box = $("pl-info"), dl = $("pl-dl"), p = sel;
+    if (box.hidden) return;
+    dl.textContent = "";
+    if (!p) return;
+    var w = p.img && p.img.naturalWidth, rows = [["Name", p.name], ["Folder", p.f.name], ["Date", p.f.dl || (p.f.iso ? fmt(p.f.iso) : "")]];
+    if (!p.own) rows.push(["Size", p.w + " × " + p.h + " px"]); else if (w) rows.push(["Preview", w + " × " + p.img.naturalHeight + " px"]);
+    rows.concat([["In the app", "Camera, lens and exposure from EXIF"]]).forEach(function (r) { dl.appendChild(el("dt", null, r[0])); dl.appendChild(el("dd", null, r[1])); });
+  }
+  function toggleInfo() {
+    var box = $("pl-info"); box.hidden = !box.hidden;
+    $("pl-ib").setAttribute("aria-pressed", box.hidden ? "false" : "true"); details();
+  }
+  $("pl-ib").onclick = $("pl-ix").onclick = toggleInfo;
+
+  /* ---- popovers: sort menu and "In the app" notes ---- */
+  var pop = $("pl-pop"), popFrom = null;
+  function closePop(back) { if (!popFrom) return; pop.hidden = true; if (back) popFrom.focus(); popFrom = null; }
+  function openPop(from, title, fill) {
+    if (popFrom === from) { closePop(true); return; }
+    popFrom = from; pop.textContent = ""; pop.setAttribute("aria-label", title);
+    pop.appendChild(el("b", null, title)); fill(pop); pop.hidden = false;
+    var w = win.getBoundingClientRect(), r = from.getBoundingClientRect();
+    pop.style.left = Math.max(8, Math.min(r.right - w.left - pop.offsetWidth, w.width - pop.offsetWidth - 8)) + "px";
+    pop.style.top = (r.bottom - w.top + 6) + "px";
+    (pop.querySelector("button") || pop).focus({ preventScroll: true });
+  }
+  function note(id, title, text) { $(id).onclick = function () { openPop(this, title, function (box) { box.appendChild(el("p", null, "In the app: " + text)); }); }; }
+  note("pl-backup", "Backup", "pick a USB drive, NAS or any folder. Only new and changed photos are copied, nothing there is ever deleted, and it can run by itself when the drive is connected.");
+  note("pl-dupes", "Duplicates", "finds exact copies and similar shots, suggests the best one to keep, and moves the rest to Trash to free space.");
+  note("pl-more", "More", "add folders, select many photos at once, and export them together with resize, quality and rename.");
+  note("v-export", "Export", "saves a new JPEG copy with your edits. Batch export can resize, set quality and rename. Originals are never changed.");
+  $("pl-sort").onclick = function () {
+    openPop(this, "Sort by", function (box) {
+      [["new", "Date taken, newest first"], ["old", "Date taken, oldest first"], ["name", "Name"]].forEach(function (o) {
+        var b = el("button", "pl-b gh", o[1]); b.type = "button"; b.setAttribute("aria-pressed", sortBy === o[0] ? "true" : "false");
+        b.onclick = function () {
+          sortBy = o[0]; var t = sortBy === "name" ? "Name" : "Date taken";
+          $("pl-sort").querySelector(".lb").textContent = t; $("pl-sort").setAttribute("aria-label", "Sort by " + t);
+          closePop(true); render(); main.scrollTo({ top: 0 });
+        };
+        box.appendChild(b);
+      });
+      box.appendChild(el("p", null, "The app also sorts by date created, date modified and size."));
+    });
+  };
+  document.addEventListener("pointerdown", function (e) { if (popFrom && !pop.contains(e.target) && !popFrom.contains(e.target)) closePop(); });
+  win.addEventListener("keydown", function (e) { if (e.key === "Escape" && popFrom) { e.preventDefault(); e.stopPropagation(); closePop(true); } }, true);
+
+  /* ---- slideshow with crossfade ---- */
+  var showEl = $("pl-show"), slides = showEl.querySelectorAll("img"), sList = [], sAt = 0, sTop = 0, sTimer = 0, sBack = null;
+  function slide() {
+    var p = sList[sAt]; sTop = 1 - sTop;
+    var im = slides[sTop];
+    im.onload = function () { im.classList.add("on"); slides[1 - sTop].classList.remove("on"); };
+    im.alt = p.name; im.style.filter = filt(p.e); im.style.rotate = p.e.deg + "deg"; im.style.scale = Math.abs(p.e.deg / 90) % 2 ? ".66" : "1"; im.src = p.full;
+  }
+  function playing(v) {
+    clearInterval(sTimer); sTimer = v ? setInterval(function () { sAt = (sAt + 1) % sList.length; slide(); }, 3200) : 0;
+    var b = $("s-play"), t = v ? "Pause (Space)" : "Play (Space)";
+    b.innerHTML = ic(v ? "pause" : "play"); b.title = t; b.setAttribute("aria-label", v ? "Pause" : "Play");
+  }
+  function startShow() {
+    sList = vis(); if (!sList.length) return;
+    closePop(); sBack = document.activeElement; sAt = Math.max(0, sList.indexOf(vp || sel));
+    lib.inert = view.inert = true; showEl.hidden = false; showEl.focus({ preventScroll: true }); slide(); playing(true);
+  }
+  function endShow() {
+    playing(false); showEl.hidden = true; view.inert = false; lib.inert = !!vp;
+    [].forEach.call(slides, function (im) { im.onload = null; im.removeAttribute("src"); im.classList.remove("on"); });
+    if (sBack && sBack.focus) sBack.focus({ preventScroll: true });
+  }
+  $("pl-slide").onclick = $("v-slide").onclick = startShow;
+  $("s-exit").onclick = endShow;
+  $("s-play").onclick = function () { playing(!sTimer); };
+  showEl.addEventListener("keydown", function (e) {
+    if (e.key === "Escape") { e.preventDefault(); endShow(); }
+    else if (e.key === " " && e.target === showEl) { e.preventDefault(); playing(!sTimer); }
+    else if (e.key === "ArrowLeft" || e.key === "ArrowRight") { e.preventDefault(); sAt = (sAt + (e.key === "ArrowRight" ? 1 : sList.length - 1)) % sList.length; slide(); }
+  });
 
   /* ---- own photos ---- */
   var fileEl = $("pl-file");
@@ -397,7 +573,8 @@
     var files = [].filter.call(fileEl.files, function (f) { return /^image\//.test(f.type); });
     fileEl.value = ""; if (!files.length) return;
     if (vp) close();
-    dropOwn();
+    if (!showEl.hidden) endShow();
+    bin = []; toast(""); dropOwn();
     var f = { name: "Your photos", iso: "", dl: "Just now", own: true, items: [] };
     files.forEach(function (file, i) {
       var u = URL.createObjectURL(file); ownUrls.push(u);
@@ -408,8 +585,8 @@
   });
   $("pl-reset").onclick = function () {
     if (vp) close();
-    dropOwn(); this.hidden = true; qEl.value = ""; starOnly = false; stBtn.setAttribute("aria-pressed", "false");
-    folders.forEach(function (g) { g.items.forEach(function (p) { p.e = newEdit(); }); });
+    bin = []; toast(""); dropOwn(); this.hidden = true; qEl.value = ""; starOnly = false; stBtn.setAttribute("aria-pressed", "false");
+    folders.forEach(function (g) { g.items.forEach(function (p) { p.e = newEdit(); p.gone = false; }); });
     sel = null; render();
   };
   window.addEventListener("pagehide", dropOwn);
@@ -448,7 +625,7 @@
     if (sp) fs.slice(0, 6).forEach(function (f, i) {
       var d = el("div", i === 1 ? "on" : ""), im = new Image(), p = f.items[0];
       im.alt = ""; im.loading = "lazy"; im.decoding = "async"; im.width = 360; im.height = 360; im.src = p.thumb; d.appendChild(im);
-      if (i === 3) { var s = el("span", "st", "★"); d.appendChild(s); }
+      if (i === 3) { var s = el("span", "st"); s.innerHTML = ic("star"); d.appendChild(s); }
       sp.appendChild(d);
     });
   }
