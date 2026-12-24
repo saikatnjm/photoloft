@@ -2,7 +2,7 @@
 //! and keep a small JPEG of each in the cache, so the second visit is instant.
 use crate::edits::Edits;
 use image::codecs::jpeg::JpegEncoder;
-use image::{DynamicImage, ImageDecoder, ImageReader, RgbaImage};
+use image::RgbaImage;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -93,13 +93,13 @@ pub fn cached(path: &Path, mtime: i64) -> Option<image::DynamicImage> {
     image::open(crate::paths::cache_dir().join("thumbs").join(&key[..2]).join(format!("{key}.jpg"))).ok()
 }
 
-fn thumbnail(cache: &Path, job: &Job) -> image::ImageResult<RgbaImage> {
+fn thumbnail(cache: &Path, job: &Job) -> Result<RgbaImage, String> {
     let key = cache_key(&job.path, job.mtime);
     let file = cache.join(&key[..2]).join(format!("{key}.jpg"));
     if let Ok(img) = image::open(&file) {
         return Ok(img.to_rgba8());
     }
-    let img = load_oriented(&job.path)?.thumbnail(THUMB, THUMB);
+    let img = crate::formats::open(&job.path)?.thumbnail(THUMB, THUMB);
     if let Some(dir) = file.parent() {
         let _ = std::fs::create_dir_all(dir);
         // write then rename: a half-written thumbnail is never read back
@@ -114,15 +114,6 @@ fn thumbnail(cache: &Path, job: &Job) -> image::ImageResult<RgbaImage> {
         }
     }
     Ok(img.to_rgba8())
-}
-
-/// Decodes a picture the right way up (cameras store "rotate me" in EXIF).
-pub fn load_oriented(path: &Path) -> image::ImageResult<DynamicImage> {
-    let mut decoder = ImageReader::open(path)?.with_guessed_format()?.into_decoder()?;
-    let orientation = decoder.orientation().unwrap_or(image::metadata::Orientation::NoTransforms);
-    let mut img = DynamicImage::from_decoder(decoder)?;
-    img.apply_orientation(orientation);
-    Ok(img)
 }
 
 #[cfg(test)]

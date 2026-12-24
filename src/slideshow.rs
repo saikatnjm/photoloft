@@ -2,7 +2,7 @@
 //! spinner ever shows between slides, and sleeps (no repaints) while paused or between slides.
 use crate::icons::{self, Icon};
 use crate::library::Photo;
-use crate::{theme, thumbs::load_oriented};
+use crate::{formats, theme};
 use eframe::egui::{
     self, pos2, vec2, Align2, Color32, ColorImage, CursorIcon, FontId, Frame, Key, Margin, Rect, RichText, TextureHandle,
     TextureOptions,
@@ -125,7 +125,7 @@ impl Slideshow {
         let ctx = ctx.clone();
         std::thread::spawn(move || {
             let image = photo.and_then(|(path, edits)| {
-                let img = load_oriented(&path).ok()?;
+                let img = formats::open(&path).ok()?;
                 let img = if img.width() > w || img.height() > h { img.resize(w, h, FilterType::Triangle) } else { img };
                 let img = edits.apply(img.to_rgba8());
                 let size = [img.width() as usize, img.height() as usize];

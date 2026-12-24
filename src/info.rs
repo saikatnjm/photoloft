@@ -1,6 +1,7 @@
 //! Photo details for the Info panel: pixel size, file size and the camera's EXIF basics.
 //! Reads only the file's header (no full decode), so it is quick even for big photos.
 
+use crate::{formats, raw};
 use image::{ImageDecoder, ImageReader};
 use std::path::Path;
 
@@ -18,6 +19,12 @@ pub struct Info {
 
 pub fn read(path: &Path) -> Info {
     let mut info = Info { bytes: std::fs::metadata(path).map(|m| m.len()).unwrap_or(0), ..Default::default() };
+    if formats::is_extra(path) {
+        let d = formats::details(path);
+        (info.format, info.width, info.height) = (d.format, d.width, d.height);
+        fill(&mut info, d.meta);
+        return info;
+    }
     let Ok(reader) = ImageReader::open(path).and_then(|r| r.with_guessed_format()) else { return info };
     info.format = reader.format().map(|f| format!("{f:?}").to_uppercase()).unwrap_or_default();
     if let Ok(mut dec) = reader.into_decoder() {
@@ -44,83 +51,30 @@ pub fn pretty_bytes(n: u64) -> String {
     }
 }
 
-/// Parses the TIFF block inside EXIF (IFD0 and the Exif sub-IFD) for the few tags we show.
+/// Parses the TIFF block inside EXIF for the few tags we show.
 fn fill_exif(info: &mut Info, d: &[u8]) {
     let d = d.strip_prefix(b"Exif\0\0").unwrap_or(d);
-    if d.len() < 8 {
-        return;
+    let mut meta = raw::Meta::default();
+    if raw::Src::new(std::io::Cursor::new(d)).and_then(|mut s| raw::tiff(&mut s, &mut meta)).is_ok() {
+        fill(info, meta);
     }
-    let le = &d[..2] == b"II";
-    let u16_at = |o: usize| d.get(o..o + 2).map(|b| if le { u16::from_le_bytes([b[0], b[1]]) } else { u16::from_be_bytes([b[0], b[1]]) });
-    let u32_at = |o: usize| {
-        d.get(o..o + 4).map(|b| {
-            let a = [b[0], b[1], b[2], b[3]];
-            if le { u32::from_le_bytes(a) } else { u32::from_be_bytes(a) }
-        })
-    };
-    // (tag, type, count, value-or-offset position)
-    let entries = |ifd: usize| -> Vec<(u16, u16, u32, usize)> {
-        let n = u16_at(ifd).unwrap_or(0) as usize;
-        (0..n.min(200))
-            .filter_map(|i| {
-                let e = ifd + 2 + i * 12;
-                Some((u16_at(e)?, u16_at(e + 2)?, u32_at(e + 4)?, e + 8))
-            })
-            .collect()
-    };
-    let size_of = |ty: u16| match ty {
-        3 => 2,
-        4 | 9 => 4,
-        5 | 10 => 8,
-        _ => 1,
-    };
-    let data_at = |ty: u16, count: u32, pos: usize| -> Option<usize> {
-        if size_of(ty) * count as usize <= 4 { Some(pos) } else { u32_at(pos).map(|o| o as usize) }
-    };
-    let text = |ty: u16, count: u32, pos: usize| -> Option<String> {
-        let o = data_at(ty, count, pos)?;
-        let s = String::from_utf8_lossy(d.get(o..o + count as usize)?).trim_matches(|c: char| c == '\0' || c.is_whitespace()).to_string();
-        (!s.is_empty()).then_some(s)
-    };
-    let ratio = |ty: u16, count: u32, pos: usize| -> Option<(u32, u32)> {
-        let o = data_at(ty, count, pos)?;
-        let (n, dd) = (u32_at(o)?, u32_at(o + 4)?);
-        (dd != 0).then_some((n, dd))
-    };
-    let short = |ty: u16, pos: usize| -> Option<u32> { if ty == 3 { u16_at(pos).map(u32::from) } else { u32_at(pos) } };
+}
 
-    let Some(ifd0) = u32_at(4).map(|o| o as usize) else { return };
-    let (mut make, mut model, mut sub) = (None, None, None);
-    for (tag, ty, count, pos) in entries(ifd0) {
-        match tag {
-            0x010f => make = text(ty, count, pos),
-            0x0110 => model = text(ty, count, pos),
-            0x8769 => sub = u32_at(pos).map(|o| o as usize),
-            _ => {}
-        }
-    }
-    info.camera = match (make, model) {
+fn fill(info: &mut Info, m: raw::Meta) {
+    info.camera = match (m.make, m.model) {
         (Some(mk), Some(md)) if md.to_lowercase().starts_with(&mk.to_lowercase()) => Some(md),
         (Some(mk), Some(md)) => Some(format!("{mk} {md}")),
         (a, b) => a.or(b),
     };
-    let Some(sub) = sub else { return };
-    let (mut f, mut t, mut iso, mut mm) = (None, None, None, None);
-    for (tag, ty, count, pos) in entries(sub) {
-        match tag {
-            0x829d => f = ratio(ty, count, pos).map(|(n, d)| format!("f/{:.1}", n as f64 / d as f64).replace(".0", "")),
-            0x829a => {
-                t = ratio(ty, count, pos).map(|(n, d)| {
-                    let s = n as f64 / d as f64;
-                    if s >= 1.0 { format!("{s:.1} s").replace(".0 ", " ") } else { format!("1/{:.0} s", 1.0 / s) }
-                })
-            }
-            0x8827 => iso = short(ty, pos).map(|v| format!("ISO {v}")),
-            0x920a => mm = ratio(ty, count, pos).map(|(n, d)| format!("{:.0} mm", n as f64 / d as f64)),
-            0xa434 => info.lens = text(ty, count, pos),
-            _ => {}
-        }
-    }
+    info.lens = m.lens;
+    let value = |(n, d): (u32, u32)| f64::from(n) / f64::from(d);
+    let f = m.f_number.map(|r| format!("f/{:.1}", value(r)).replace(".0", ""));
+    let t = m.shutter.map(|r| {
+        let s = value(r);
+        if s >= 1.0 { format!("{s:.1} s").replace(".0 ", " ") } else { format!("1/{:.0} s", 1.0 / s) }
+    });
+    let iso = m.iso.map(|v| format!("ISO {v}"));
+    let mm = m.focal.map(|r| format!("{:.0} mm", value(r)));
     let parts: Vec<String> = [f, t, iso, mm].into_iter().flatten().collect();
     info.exposure = (!parts.is_empty()).then(|| parts.join(" · "));
 }

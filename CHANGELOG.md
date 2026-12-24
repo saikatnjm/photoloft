@@ -1,5 +1,20 @@
 # Changelog
 
+## [Unreleased]
+
+### New
+- **Import from Google Photos**: open your Google Takeout .zip files (or the unzipped folder). Photos are copied into year folders with their real dates; favourites become stars, albums come across, captions and people are kept, and things you deleted in Google Photos are skipped. The Takeout files are never changed, and running it again copies only what is missing.
+- **iPhone (HEIC) and camera RAW photos**: RAW files from Canon, Nikon, Sony, Fuji, Panasonic, Pentax, DNG and more show the camera's own full-size preview, with their real dates. HEIC uses your system's decoder (built into macOS; on Linux install libheif-examples; on Windows the free HEIF Image Extensions).
+- **Albums** that never move your files: create them in the sidebar, add photos by right-click or drag and drop.
+- **Ratings, colour labels, tags and captions**: keys 0–5 rate, 6–9 label, Ctrl+K tags; nested tags like Places/Dhaka; captions under the photo.
+- **Search filters**: `tag:beach`, `rating:>=4`, `label:red`, `year:2021`, `starred`, `album:"Best of"`; words also find captions and tags.
+- **Timeline view**: photos by day and month, with a scrubber to jump through the years.
+
+### Fixed
+- A renamed or moved photo keeps its stars, edits, albums and tags.
+- A folder that can't be read for a moment no longer loses its photos' stars, edits and albums.
+- "1 photo" and "1 folder" instead of "1 photos".
+
 ## [0.2.0] - 2026-12-24
 
 The first downloadable release.

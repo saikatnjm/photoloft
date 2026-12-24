@@ -11,6 +11,8 @@ eframe = { version = "0.38.0", default-features = false, features = ["glow", "x1
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif", "bmp", "tiff"] }
 # The library index. Bundled: one binary, no system SQLite needed on Windows or macOS.
 rusqlite = { version = "0.37", features = ["bundled"] }
+# Unzips Google Takeout downloads (already in the tree, through the PNG decoder).
+miniz_oxide = "0.8.9"
 
 # Linux on Wayland (GNOME): a proper title bar with readable buttons (same as Apiferry's native app).
 [target.'cfg(target_os = "linux")'.dependencies]

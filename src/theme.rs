@@ -26,6 +26,15 @@ pub const ACCENT_HOVER: Color32 = Color32::from_rgb(0xc8, 0x58, 0x42);
 pub const SELECTED: Color32 = Color32::from_rgb(0x4a, 0x33, 0x30);
 pub const ACCENT_PRESS: Color32 = Color32::from_rgb(0xa2, 0x43, 0x30);
 
+/// Colour labels (red, yellow, green, blue, purple): each at least 3:1 against the grid's tiles.
+pub const LABEL_COLORS: [Color32; 5] = [
+    Color32::from_rgb(0xe0, 0x5f, 0x62),
+    Color32::from_rgb(0xdd, 0xbb, 0x4e),
+    Color32::from_rgb(0x66, 0xb8, 0x78),
+    Color32::from_rgb(0x5a, 0x98, 0xde),
+    Color32::from_rgb(0xa5, 0x85, 0xd8),
+];
+
 /// Corner radius for buttons, cards and fields.
 pub const RADIUS: u8 = 8;
 /// Corner radius inside menus and for small badges.

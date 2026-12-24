@@ -3,22 +3,30 @@
 //! without ever touching the original files.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod albums;
 mod app;
 mod backup;
 mod dupes;
 mod dupes_ui;
 mod edits;
 mod export;
+mod formats;
 mod icons;
 mod info;
 mod library;
 mod paths;
 mod picasa;
+mod raw;
+mod search;
 mod slideshow;
+mod tags;
+mod takeout;
+mod takeout_ui;
 mod theme;
 mod thumbs;
 mod trash;
 mod viewer;
+mod zip;
 
 use eframe::egui;
 

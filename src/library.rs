@@ -1,7 +1,7 @@
 //! The library: which folders to watch and an index of the photos in them (SQLite). Photos stay
 //! where they are; scanning runs on its own thread and commits in small batches, so the window
 //! never waits on it.
-use crate::{edits::Edits, picasa};
+use crate::{edits::Edits, formats, picasa};
 use rusqlite::{OptionalExtension, params, Connection};
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -28,10 +28,15 @@ pub struct Photo {
     pub taken: String,
     pub star: bool,
     pub edits: Edits,
+    /// 0 (not rated) to 5.
+    pub rating: u8,
+    /// Colour label: 0 (none) or an index into `tags::LABELS`.
+    pub label: u8,
+    pub caption: String,
 }
 
 pub struct Library {
-    conn: Connection,
+    pub(crate) conn: Connection,
 }
 
 fn open_conn(path: &Path) -> rusqlite::Result<Connection> {
@@ -57,6 +62,11 @@ fn open_conn(path: &Path) -> rusqlite::Result<Connection> {
              edits TEXT NOT NULL DEFAULT '');
          CREATE INDEX IF NOT EXISTS photos_folder ON photos(folder);",
     )?;
+    conn.execute_batch(crate::albums::SCHEMA)?;
+    conn.execute_batch(crate::tags::SCHEMA)?;
+    for column in crate::tags::COLUMNS {
+        let _ = conn.execute(column, []);
+    }
     // Added in 0.1.1; older libraries get the column (filled in by the next scan).
     let _ = conn.execute("ALTER TABLE photos ADD COLUMN ctime INTEGER NOT NULL DEFAULT 0", []);
     Ok(conn)
@@ -115,7 +125,7 @@ impl Library {
     }
 
     pub fn photos(&self) -> Vec<Photo> {
-        let sql = "SELECT id, path, folder, name, mtime, taken, star, edits, size, ctime FROM photos ORDER BY folder, taken, name";
+        let sql = "SELECT id, path, folder, name, mtime, taken, star, edits, size, ctime, rating, label, caption FROM photos ORDER BY folder, taken, name";
         let Ok(mut st) = self.conn.prepare(sql) else { return Vec::new() };
         let rows: Vec<Photo> = match st.query_map([], |r| {
             Ok(Photo {
@@ -129,6 +139,9 @@ impl Library {
                 edits: Edits::decode(&r.get::<_, String>(7)?),
                 size: r.get(8)?,
                 ctime: r.get(9)?,
+                rating: r.get(10)?,
+                label: r.get(11)?,
+                caption: r.get(12)?,
             })
         }) {
             Ok(it) => it.flatten().collect(),
@@ -142,13 +155,18 @@ impl Library {
         Ok(())
     }
 
+    /// Stars the photo at `path`; `false` if the library has not seen it yet.
+    pub fn star_path(&self, path: &str) -> bool {
+        self.conn.execute("UPDATE photos SET star = 1 WHERE path = ?1", [path]).is_ok_and(|n| n > 0)
+    }
+
     /// Drops a photo from the library (after it went to the Trash).
     pub fn forget(&self, id: i64) -> rusqlite::Result<()> {
         self.conn.execute("DELETE FROM photos WHERE id = ?1", params![id])?;
         Ok(())
     }
 
-    /// Puts a forgotten photo back as it was: star and edits, and its old id unless a scan gave that id
+    /// Puts a forgotten photo back as it was: star, edits, rating, label and caption, and its old id unless a scan gave that id
     /// to another photo meanwhile. Returns the id it has now (Undo).
     pub fn put_back(&self, p: &Photo) -> rusqlite::Result<i64> {
         let taken: Option<String> =
@@ -159,9 +177,9 @@ impl Library {
             _ => Some(p.id),
         };
         self.conn.execute(
-            "INSERT OR REPLACE INTO photos(id, path, folder, name, mtime, size, taken, star, edits, ctime)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-            params![id, path, p.folder, p.name, p.mtime, p.size, p.taken, p.star, p.edits.encode(), p.ctime],
+            "INSERT OR REPLACE INTO photos(id, path, folder, name, mtime, size, taken, star, edits, ctime, rating, label, caption)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+            params![id, path, p.folder, p.name, p.mtime, p.size, p.taken, p.star, p.edits.encode(), p.ctime, p.rating, p.label, p.caption],
         )?;
         Ok(id.unwrap_or_else(|| self.conn.last_insert_rowid()))
     }
@@ -198,7 +216,11 @@ pub fn is_photo(path: &Path) -> bool {
     path.extension()
         .and_then(|e| e.to_str())
         .is_some_and(|e| EXTENSIONS.iter().any(|x| x.eq_ignore_ascii_case(e)))
+        || formats::is_extra(path)
 }
+
+/// A photo found at a new path: (path, folder, name).
+type Arrival = (String, String, String);
 
 fn scan(db: &Path, roots: &[String], progress: &dyn Fn(usize)) -> rusqlite::Result<(usize, usize, usize)> {
     let conn = open_conn(db)?;
@@ -216,6 +238,10 @@ fn scan(db: &Path, roots: &[String], progress: &dyn Fn(usize)) -> rusqlite::Resu
     }
     let mut set_ctime = conn.prepare("UPDATE photos SET ctime = ?1 WHERE path = ?2")?;
     let mut seen: HashSet<String> = HashSet::new();
+    // Folders that could not be read this time: their photos are not "gone".
+    let mut unreadable: Vec<String> = Vec::new();
+    // New paths by (mtime, size), to recognise a photo that was renamed or moved.
+    let mut arrived: HashMap<(i64, i64), Vec<Arrival>> = HashMap::new();
     let (mut found, mut added, mut written) = (0usize, 0usize, 0usize);
     let mut upsert = conn.prepare(
         "INSERT INTO photos(path, folder, name, mtime, size, taken, star, edits, ctime) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
@@ -225,7 +251,10 @@ fn scan(db: &Path, roots: &[String], progress: &dyn Fn(usize)) -> rusqlite::Resu
     for root in roots {
         let mut dirs = vec![PathBuf::from(root)];
         while let Some(dir) = dirs.pop() {
-            let Ok(entries) = fs::read_dir(&dir) else { continue };
+            let Ok(entries) = fs::read_dir(&dir) else {
+                unreadable.push(dir.to_string_lossy().into_owned());
+                continue;
+            };
             let folder = dir.to_string_lossy().into_owned();
             let mut ini: Option<HashMap<String, picasa::Entry>> = None;
             for entry in entries.flatten() {
@@ -242,7 +271,10 @@ fn scan(db: &Path, roots: &[String], progress: &dyn Fn(usize)) -> rusqlite::Resu
                 if !kind.is_file() || !is_photo(&path) {
                     continue;
                 }
-                let Ok(meta) = entry.metadata() else { continue };
+                let Ok(meta) = entry.metadata() else {
+                    seen.insert(path.to_string_lossy().into_owned()); // there, just unreadable now
+                    continue;
+                };
                 let mtime = meta
                     .modified()
                     .ok()
@@ -278,6 +310,7 @@ fn scan(db: &Path, roots: &[String], progress: &dyn Fn(usize)) -> rusqlite::Resu
                 upsert.execute(params![key, folder, name, mtime, size, taken, star, edits, ctime])?;
                 if old.is_none() {
                     added += 1;
+                    arrived.entry((mtime, size)).or_default().push((key.clone(), folder.clone(), name.clone()));
                 }
                 written += 1;
                 if written % 400 == 0 {
@@ -293,20 +326,42 @@ fn scan(db: &Path, roots: &[String], progress: &dyn Fn(usize)) -> rusqlite::Resu
         .keys()
         .filter(|p| !seen.contains(*p))
         .filter(|p| live.iter().any(|r| under(p, r)) || !roots.iter().any(|r| under(p, r)))
+        .filter(|p| !unreadable.iter().any(|d| under(p, d)))
         .collect();
+    // A photo that left one path and arrived at another (same time and size, and the only
+    // such pair) was renamed or moved: keep its row, so its star, edits and albums follow it.
+    let mut left: HashMap<(i64, i64), Vec<&String>> = HashMap::new();
+    for p in &gone {
+        left.entry(known[*p]).or_default().push(p);
+    }
+    let mut moved: HashSet<&String> = HashSet::new();
+    {
+        let mut drop_new = conn.prepare("DELETE FROM photos WHERE path = ?1")?;
+        let mut follow = conn.prepare("UPDATE photos SET path = ?1, folder = ?2, name = ?3 WHERE path = ?4")?;
+        for (key, from) in &left {
+            if let ([old], Some([(new, folder, name)])) = (from.as_slice(), arrived.get(key).map(Vec::as_slice)) {
+                drop_new.execute([new])?;
+                follow.execute(params![new, folder, name, old])?;
+                moved.insert(old);
+            }
+        }
+    }
     {
         let mut del = conn.prepare("DELETE FROM photos WHERE path = ?1")?;
-        for p in &gone {
+        for p in gone.iter().filter(|p| !moved.contains(*p)) {
             del.execute([p])?;
         }
     }
     conn.execute_batch("COMMIT")?;
-    Ok((found, added, gone.len()))
+    Ok((found, added - moved.len(), gone.len() - moved.len()))
 }
 
 /// The date a camera wrote into the photo. Reads only the start of the file and takes the
 /// earliest EXIF-style date there (the moment it was taken, not when it was last edited).
 pub fn exif_date(path: &Path) -> Option<String> {
+    if formats::is_extra(path) {
+        return formats::details(path).meta.date;
+    }
     let mut buf = Vec::with_capacity(64 * 1024);
     fs::File::open(path).ok()?.take(128 * 1024).read_to_end(&mut buf).ok()?;
     find_date(&buf)
@@ -423,6 +478,51 @@ mod tests {
 
         lib.remove_root(&r).unwrap();
         assert!(lib.photos().is_empty());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_moved_photo_keeps_its_star_and_albums_and_unreadable_folders_keep_theirs() {
+        let root = std::env::temp_dir().join(format!("photoloft-move-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let (a, b, c) = (root.join("A"), root.join("B"), root.join("C"));
+        for d in [&a, &b, &c] {
+            fs::create_dir_all(d).unwrap();
+        }
+        image::RgbImage::from_pixel(8, 8, image::Rgb([200, 100, 50])).save(a.join("x.jpg")).unwrap();
+        image::RgbImage::from_pixel(9, 9, image::Rgb([1, 2, 3])).save(c.join("y.jpg")).unwrap();
+        let db = root.join("lib.sqlite3");
+        let lib = Library::open(&db).unwrap();
+        let r = root.to_string_lossy().into_owned();
+        lib.add_root(&r).unwrap();
+        scan(&db, std::slice::from_ref(&r), &|_| {}).unwrap();
+        let x = lib.photos().into_iter().find(|p| p.name == "x.jpg").unwrap();
+        lib.set_star(x.id, true).unwrap();
+        let album = lib.create_album("Trip").unwrap();
+        lib.add_to_album(album, &[x.id]).unwrap();
+
+        // Renamed into another folder: same row, same star, same album.
+        fs::rename(a.join("x.jpg"), b.join("renamed.jpg")).unwrap();
+        let (total, added, removed) = scan(&db, std::slice::from_ref(&r), &|_| {}).unwrap();
+        assert_eq!((total, added, removed), (2, 0, 0));
+        let moved = lib.photos().into_iter().find(|p| p.name == "renamed.jpg").unwrap();
+        assert_eq!(moved.id, x.id);
+        assert!(moved.star);
+        assert!(lib.album_members(album).contains(&x.id));
+
+        // A folder that can't be read for a moment loses nothing.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&c, fs::Permissions::from_mode(0o000)).unwrap();
+            let readable_anyway = fs::read_dir(&c).is_ok(); // running as root
+            let (_, _, removed) = scan(&db, std::slice::from_ref(&r), &|_| {}).unwrap();
+            fs::set_permissions(&c, fs::Permissions::from_mode(0o755)).unwrap();
+            if !readable_anyway {
+                assert_eq!(removed, 0);
+                assert!(lib.photos().iter().any(|p| p.name == "y.jpg"));
+            }
+        }
         let _ = fs::remove_dir_all(&root);
     }
 }

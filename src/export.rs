@@ -3,7 +3,7 @@
 //! touched and no existing file is ever overwritten.
 use crate::edits::Edits;
 use crate::icons::{self, Icon, Kind};
-use crate::{paths, theme, thumbs::load_oriented};
+use crate::{formats, paths, theme};
 use eframe::egui::{self, vec2, Align, Align2, FontId, Label, Layout, RichText, Sense, TextEdit};
 use image::{codecs::jpeg::JpegEncoder, imageops::FilterType, DynamicImage};
 use std::path::{Path, PathBuf};
@@ -84,7 +84,7 @@ pub struct Job {
 /// Applies the edits, resizes to `max_edge` (long side, never enlarging) and writes `<name>.jpg` into `dir`,
 /// or `<name> (2).jpg`… The name is claimed atomically, so two exports at once never overwrite each other.
 pub fn render(path: &Path, edits: &Edits, max_edge: Option<u32>, quality: u8, dir: &Path, name: &str) -> Result<PathBuf, String> {
-    let img = load_oriented(path).map_err(|e| e.to_string())?.to_rgba8();
+    let img = formats::open(path)?.to_rgba8();
     let mut out = DynamicImage::ImageRgb8(DynamicImage::ImageRgba8(edits.apply(img)).to_rgb8());
     if let Some(edge) = max_edge.filter(|&e| out.width().max(out.height()) > e) {
         out = out.resize(edge, edge, FilterType::Lanczos3);

@@ -4,7 +4,7 @@
 //! - Similar (resized, re-saved or lightly edited): a 64-bit difference hash of a small grayscale copy.
 
 use crate::library::Photo;
-use crate::thumbs::load_oriented;
+use crate::{formats, info};
 use image::imageops::{self, FilterType};
 use image::{GrayImage, ImageReader};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -132,8 +132,11 @@ pub fn scan(photos: Vec<Photo>, cancel: Arc<AtomicBool>, progress: impl Fn(usize
     }
 
     // Similar photos.
-    let looked: Vec<usize> = (0..files.len()).filter(|i| !spare.contains(i)).collect();
-    spare.iter().for_each(|_| tick());
+    // RAW files are left out: a camera's RAW + JPEG pair looks alike, and neither is a spare.
+    let looked: Vec<usize> = (0..files.len())
+        .filter(|&i| !spare.contains(&i) && formats::kind(&files[i].0.path) != formats::Kind::Raw)
+        .collect();
+    (looked.len()..files.len()).for_each(|_| tick());
     let prints = parallel(&looked, &cancel, |&i| {
         let print = fingerprint(&files[i].0.path, files[i].0.mtime);
         tick();
@@ -281,6 +284,10 @@ fn identical<'a>(items: &[usize], path: impl Fn(usize) -> &'a Path) -> Vec<Vec<u
 
 /// Width times height from the file's header, without decoding (0 if unreadable).
 fn pixel_count(path: &Path) -> u64 {
+    if formats::is_extra(path) {
+        let i = info::read(path);
+        return u64::from(i.width) * u64::from(i.height);
+    }
     ImageReader::open(path)
         .and_then(|r| r.with_guessed_format())
         .ok()
@@ -299,7 +306,7 @@ struct Print {
 fn fingerprint(path: &Path, mtime: i64) -> Option<Print> {
     let img = match crate::thumbs::cached(path, mtime) {
         Some(t) => t,
-        None => load_oriented(path).ok()?,
+        None => formats::open(path).ok()?,
     };
     let gray = img.thumbnail(SMALL, SMALL).to_luma8();
     Some(Print { hash: dhash(&gray), sharpness: sharpness(&gray) })
@@ -395,6 +402,9 @@ mod tests {
             taken: String::new(),
             star: false,
             edits: Edits::default(),
+            rating: 0,
+            label: 0,
+            caption: String::new(),
         }
     }
 

@@ -3,7 +3,7 @@
 use crate::edits::{clean_crop, rotate_rect, unrotate_rect, Edits, Tone};
 use crate::library::{pretty_date, Photo};
 use crate::icons::{self, Icon};
-use crate::{slideshow, theme, thumbs::load_oriented};
+use crate::{formats, slideshow, theme};
 use eframe::egui::{
     self, pos2, vec2, Align, Align2, Color32, ColorImage, CursorIcon, FontId, Frame, Key, Layout, Margin,
     Pos2, Rect, RichText, Sense, Slider, Stroke, StrokeKind, TextureHandle, TextureOptions,
@@ -151,7 +151,7 @@ impl Viewer {
         let (tx, rx) = channel();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
-            let result = load_oriented(&path).map_err(|e| e.to_string()).map(|img| {
+            let result = formats::open(&path).map(|img| {
                 let img = if img.width().max(img.height()) > PREVIEW {
                     img.resize(PREVIEW, PREVIEW, FilterType::Triangle)
                 } else {
@@ -449,12 +449,20 @@ impl Viewer {
 
         let (bg, pad) = if fullscreen { (Color32::BLACK, 0.0) } else { (theme::BG, 18.0) };
         egui::CentralPanel::default().frame(Frame::new().fill(bg)).show(ui, |ui| {
-            let area = ui.max_rect().shrink(pad);
+            let mut area = ui.max_rect().shrink(pad);
+            // The caption, rating and label sit quietly under the photo.
+            if !fullscreen && (photo.rating > 0 || photo.label > 0 || !photo.caption.is_empty()) {
+                area.max.y -= marks_line(ui, area, photo);
+            }
             if let Some(err) = &self.error {
                 ui.painter().text(
                     area.center(),
                     Align2::CENTER_CENTER,
-                    format!("This photo can't be opened.\n{err}\n\nPress Esc to go back."),
+                    if formats::kind(&photo.path) == formats::Kind::Heic {
+                        format!("{err}\n\nPress Esc to go back.")
+                    } else {
+                        format!("This photo can't be opened.\n{err}\n\nPress Esc to go back.")
+                    },
                     FontId::proportional(15.0),
                     theme::MUTED,
                 );
@@ -476,7 +484,7 @@ impl Viewer {
             }
             let r = Rect::from_center_size(area.center() + self.pan, size * fit * self.zoom);
             let full = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
-            ui.painter().with_clip_rect(area.expand(pad)).image(tex.id(), r, full, Color32::WHITE);
+            ui.painter().with_clip_rect(area.expand2(vec2(pad, 0.0))).image(tex.id(), r, full, Color32::WHITE);
             if self.zoom > 1.001 {
                 let text = format!("{:.1}×  ·  double-click to fit", self.zoom);
                 let at = area.right_bottom() - vec2(8.0, 8.0);
@@ -535,4 +543,32 @@ impl Viewer {
         }
         act
     }
+}
+
+/// Draws the label dot, rating and caption centred at the bottom of `area`; returns their height.
+fn marks_line(ui: &egui::Ui, area: Rect, photo: &Photo) -> f32 {
+    let mut job = egui::text::LayoutJob::simple(photo.caption.clone(), FontId::proportional(13.5), theme::MUTED, area.width() - 24.0);
+    job.halign = Align::Center;
+    job.wrap.max_rows = 3;
+    let text = (!photo.caption.is_empty()).then(|| ui.painter().layout_job(job));
+    let text_h = text.as_ref().map_or(0.0, |t| t.size().y);
+    let marks = photo.rating > 0 || photo.label > 0;
+    let height = text_h + if marks { 18.0 } else { 0.0 } + 10.0;
+    let mut y = area.bottom() - height + 10.0;
+    if marks {
+        let dot = if photo.label > 0 { 18.0 } else { 0.0 };
+        let mut x = area.center().x - (dot + f32::from(photo.rating) * 13.0) / 2.0;
+        if let Some(&c) = theme::LABEL_COLORS.get(usize::from(photo.label).wrapping_sub(1)) {
+            ui.painter().circle_filled(pos2(x + 6.0, y + 7.0), 5.5, c);
+            x += dot;
+        }
+        for i in 0..photo.rating {
+            icons::paint_star(ui.painter(), pos2(x + 6.5 + f32::from(i) * 13.0, y + 7.0), 6.0, theme::TEXT);
+        }
+        y += 18.0;
+    }
+    if let Some(t) = text {
+        ui.painter().galley(pos2(area.center().x, y), t, theme::MUTED);
+    }
+    height
 }

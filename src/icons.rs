@@ -52,6 +52,9 @@ pub enum Icon {
     Coffee,
     Drive,
     Timer,
+    Album,
+    Tag,
+    Timeline,
 }
 
 /// Draws `icon` centred in `rect` (it uses the largest square that fits) in `color`.
@@ -363,6 +366,24 @@ impl<'a> Pen<'a> {
                 self.circle(8.0, 9.0, 5.2);
                 self.line(&[(8.0, 6.3), (8.0, 9.0)]);
                 self.line(&[(6.3, 1.9), (9.7, 1.9)]);
+            }
+            Icon::Album => {
+                // A book with a ribbon.
+                self.rect(2.8, 2.2, 13.2, 13.8, 2.0);
+                self.line(&[(7.6, 2.4), (7.6, 8.0), (9.3, 6.6), (11.0, 8.0), (11.0, 2.4)]);
+            }
+            Icon::Tag => {
+                // A luggage label with its hole.
+                self.closed(&[(2.4, 2.4), (8.0, 2.4), (13.8, 8.2), (8.2, 13.8), (2.4, 8.0)]);
+                self.dot(5.4, 5.4, 1.1);
+            }
+            Icon::Timeline => {
+                // A line through time, with a moment and its photos beside it.
+                self.line(&[(3.6, 2.2), (3.6, 13.8)]);
+                for y in [4.4, 11.0] {
+                    self.dot(3.6, y, 1.9);
+                    self.rect(7.6, y - 2.2, 14.0, y + 2.2, 1.4);
+                }
             }
             Icon::Heart => {
                 let mut pts = self.arc(5.4, 6.2, 2.9, 135.0, 315.0);
