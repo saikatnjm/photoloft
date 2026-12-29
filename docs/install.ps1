@@ -4,7 +4,7 @@
 #
 # Downloads a release from GitHub, checks its SHA-256 against the release's SHA256SUMS.txt,
 # installs to %LOCALAPPDATA%\Programs\Photoloft and adds a Start menu shortcut. Run it again to update.
-# One version:  $env:PHOTOLOFT_VERSION='v0.1.0'; irm https://photoloft.pages.dev/install.ps1 | iex
+# One version:  $env:PHOTOLOFT_VERSION='v0.3.0'; irm https://photoloft.pages.dev/install.ps1 | iex
 & {
     $ErrorActionPreference = 'Stop'
     $ProgressPreference = 'SilentlyContinue'   # the progress bar makes downloads very slow on PowerShell 5.1

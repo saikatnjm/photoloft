@@ -18,21 +18,31 @@ crops and fixes come back.
 > Photoloft is an independent open-source project, not affiliated with or endorsed by Google.
 > Picasa is a trademark of Google LLC.
 
-## What it does today (v0.1)
+## What it does today
 
 - **Your folders, as they are.** Point it at a folder (or drop one on the window). Photoloft
   finds every photo in it and its subfolders, without moving or copying anything.
 - **One fast grid.** Every photo in a single scrolling view, grouped by folder, newest first.
   Thumbnails are made in the background, newest on screen first, and cached.
-- **Stars and search.** Star your favourites (`S`), show only starred photos, search names and folders.
+- **Stars, ratings, labels, tags and albums.** Star your favourites (`S`), rate and label with the
+  number keys, tag with `Ctrl+K`, and keep albums that never move your files. Search finds them all
+  (`tag:beach rating:>=4 year:2021`), and a saved search becomes a smart album.
+- **Timeline.** Photos by day and month, with a scrubber to jump through the years.
 - **Viewer.** Double-click or `Enter` to open, `←` `→` to move, `Esc` to go back.
 - **Basic fixes, never destructive.** Rotate, crop, *I'm Feeling Lucky* (auto contrast and
   colour), fill light, black & white and sepia. Edits live in Photoloft's library; your original
   file is never written to. *Export a copy* saves the edited photo to `Pictures/Photoloft Exports`.
+- **Backup** to a USB drive, a NAS or any folder. Only what changed is copied, and the older copy
+  of a changed photo is kept.
+- **Duplicates, compare, batch rename and batch export.** Deleted photos go to the system Trash,
+  with Undo.
+- **Google Photos import** from your Takeout .zip files, with dates, albums and captions.
 - **Brings back your old library.** Reads `.picasa.ini` stars, rotations, crops and fixes the
   first time it sees a photo.
 
-Formats: JPEG, PNG, WebP, GIF, BMP, TIFF.
+Formats: JPEG, PNG, WebP, GIF, BMP, TIFF. Camera RAW files show the camera's own full-size preview.
+iPhone HEIC uses your system's decoder (built into macOS; Linux needs `libheif-examples`; Windows the
+free HEIF Image Extensions).
 
 ## Download
 
@@ -48,7 +58,7 @@ Windows (PowerShell):
 irm https://photoloft.pages.dev/install.ps1 | iex
 ```
 
-Set `PHOTOLOFT_VERSION` (for example `v0.1.0`) to install one release. Full steps, checksums and
+Set `PHOTOLOFT_VERSION` (for example `v0.3.0`) to install one release. Full steps, checksums and
 uninstall: [photoloft.pages.dev/install.html](https://photoloft.pages.dev/install.html).
 
 Or get the files from [Releases](https://github.com/saikatnjm/photoloft/releases/latest):
@@ -71,8 +81,8 @@ thumbnails in your cache folder. Set `PHOTOLOFT_HOME=/some/dir` to keep both the
 
 ## Roadmap
 
-See [ROADMAP.md](ROADMAP.md). In short: a fast core first, then backup to any drive or server, a full editor, people and places,
-RAW for photographers, smart search, and optional sync to your own devices. Every feature has to
+See [ROADMAP.md](ROADMAP.md). Next: a full editor, people and places,
+real RAW development, and optional sync to your own devices. Every feature has to
 keep the app small and quick.
 
 ## License

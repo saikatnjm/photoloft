@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [0.3.0] - 2026-12-29
 
 ### New
 - **Import from Google Photos**: open your Google Takeout .zip files (or the unzipped folder). Photos are copied into year folders with their real dates; favourites become stars, albums come across, captions and people are kept, and things you deleted in Google Photos are skipped. The Takeout files are never changed, and running it again copies only what is missing.

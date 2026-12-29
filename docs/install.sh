@@ -7,7 +7,7 @@
 #   Linux: ~/.local/bin/photoloft, plus an app menu entry and icon
 #   macOS: ~/Applications/Photoloft.app
 # Run it again to update.
-# One version:  curl -fsSL https://photoloft.pages.dev/install.sh | PHOTOLOFT_VERSION=v0.1.0 sh
+# One version:  curl -fsSL https://photoloft.pages.dev/install.sh | PHOTOLOFT_VERSION=v0.3.0 sh
 # Remove:       curl -fsSL https://photoloft.pages.dev/install.sh | sh -s -- --uninstall
 set -eu
 
