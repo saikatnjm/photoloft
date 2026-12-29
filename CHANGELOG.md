@@ -25,6 +25,7 @@
 - Windows: backups always ended with "Access is denied"; fixed.
 - Windows: moving to the Recycle Bin could delete for good when the Bin was off or full; Windows now warns first.
 - Backups never overwrite files written by another computer or library, even when names differ only in letter case; each library keeps its own copy of the library file.
+- Backups keep the older copy of a photo that changed, in "Previous versions", so a damaged original can no longer replace the good copy.
 - The duplicate finder rechecks every file before anything goes to the Trash, and prefers keeping photos you rated, labelled, captioned, tagged or put in albums.
 - Ratings, tags and albums survive a rescan that was stopped part way, or one that finishes right after Undo.
 - Exports report a full disk instead of leaving a cut-off file; a broken link in the export folder no longer hangs the export.

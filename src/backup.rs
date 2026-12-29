@@ -2,8 +2,9 @@
 //!
 //! Layout: `<dest>/Photoloft Backup/<folder name>/<path inside that folder>`, plus the library
 //! (stars and edits). Only new and changed photos are copied, on a thread of its own with progress
-//! and Cancel. Nothing is ever deleted there, a newer file there is never replaced, and originals
-//! are only read. A manifest there remembers which original (of which library) wrote each file:
+//! and Cancel. Nothing is ever deleted there: when a photo changed, the copy it replaces moves to
+//! `Previous versions`, so a damaged original can't take the good copy with it. A newer file there
+//! is never replaced, and originals are only read. A manifest there remembers which original (of which library) wrote each file:
 //! only that one may replace it, anything else gets a " (2)" name beside it.
 use crate::export::header;
 use crate::icons::{self, Icon, Kind};
@@ -23,6 +24,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 const FOLDER: &str = "Photoloft Backup";
 /// The library snapshots of versions before 0.3 (one name for every library). Left as they are.
 const LIBRARY: &str = "photoloft-library.db";
+/// Copies that a changed photo replaced, under the same path. Nothing in it is ever removed.
+const VERSIONS: &str = "Previous versions";
 const PREVIOUS: &str = "photoloft-library-previous.db";
 /// Which original wrote each file: `file in the backup \t original \t library id`.
 const MANIFEST: &str = ".photoloft-manifest";
@@ -43,6 +46,7 @@ fn folder_names(roots: &[String], saved: &[(String, String)]) -> Vec<(String, St
     let mut taken: HashSet<String> = names.iter().map(|(_, n)| n.to_lowercase()).collect();
     taken.insert(LIBRARY.to_string());
     taken.insert(PREVIOUS.to_string());
+    taken.insert(VERSIONS.to_lowercase());
     taken.insert(MANIFEST.to_string());
     for root in roots {
         if names.iter().any(|(r, _)| r == root) {
@@ -384,9 +388,54 @@ impl Summary {
     }
 }
 
+/// Do two files hold the same bytes?
+fn same_content(a: &Path, b: &Path) -> io::Result<bool> {
+    use std::io::Read;
+    if fs::metadata(a)?.len() != fs::metadata(b)?.len() {
+        return Ok(false);
+    }
+    let (mut a, mut b) = (File::open(a)?, File::open(b)?);
+    let (mut x, mut y) = (Vec::new(), Vec::new());
+    loop {
+        x.clear();
+        y.clear();
+        a.by_ref().take(1 << 20).read_to_end(&mut x)?;
+        b.by_ref().take(1 << 20).read_to_end(&mut y)?;
+        if x != y {
+            return Ok(false);
+        }
+        if x.is_empty() {
+            return Ok(true);
+        }
+    }
+}
+
+/// Moves a copy about to be replaced to `Previous versions`, under the first free name there.
+fn keep_version(root: &Path, rel: &Path) -> io::Result<PathBuf> {
+    let versions = root.join(VERSIONS);
+    fs::create_dir_all(versions.join(rel).parent().ok_or(io::ErrorKind::InvalidInput)?)?;
+    for n in 1.. {
+        let kept = versions.join(numbered(rel, n));
+        // Taking the name first: another computer backing up here can't pick the same one.
+        match File::create_new(&kept) {
+            Ok(_) => {}
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+        if let Err(e) = fs::rename(root.join(rel), &kept) {
+            let _ = fs::remove_file(&kept); // only the empty file made above
+            return Err(e);
+        }
+        return Ok(kept);
+    }
+    Err(io::ErrorKind::AlreadyExists.into())
+}
+
 /// Copies one file if the backup needs it (`Ok(true)` if it did): to a temporary name first, so a
-/// half-written photo never carries the real one, with the original's modified time.
-fn copy_file(source: &Path, target: &Path, cancel: &AtomicBool) -> io::Result<bool> {
+/// half-written photo never carries the real one, with the original's modified time. A different
+/// copy already there is kept in `Previous versions`.
+fn copy_file(source: &Path, root: &Path, rel: &Path, cancel: &AtomicBool) -> io::Result<bool> {
+    let target = &root.join(rel);
     let meta = fs::metadata(source)?;
     let time = meta.modified()?;
     let there = fs::metadata(target).ok().and_then(|m| Some((m.len(), m.modified().ok()?)));
@@ -417,7 +466,14 @@ fn copy_file(source: &Path, target: &Path, cancel: &AtomicBool) -> io::Result<bo
         // Some network shares refuse to set times; the copy is still good.
         let _ = to.set_modified(time);
         to.sync_all()?;
-        fs::rename(&part, target)
+        drop(to);
+        if fs::symlink_metadata(target).is_err() || same_content(&part, target)? {
+            return fs::rename(&part, target);
+        }
+        let kept = keep_version(root, rel)?;
+        fs::rename(&part, target).inspect_err(|_| {
+            let _ = fs::rename(&kept, target); // put the old copy back
+        })
     })();
     if written.is_err() {
         let _ = fs::remove_file(&part);
@@ -486,7 +542,7 @@ fn run(plan: &Plan, cancel: &AtomicBool, step: &dyn Fn(usize)) -> Summary {
         }
         let photo = i < plan.photos;
         let copied = manifest.spot(&root, rel, source).and_then(|spot| {
-            let copied = copy_file(source, &root.join(&spot.rel), cancel)?;
+            let copied = copy_file(source, &root, &spot.rel, cancel)?;
             if spot.record {
                 manifest.record(&spot.rel, source);
             }
@@ -783,6 +839,7 @@ impl Backup {
                     open = false;
                 }
                 ui.label("Copies your photos to this place. Never deletes anything there.");
+                ui.label(theme::muted("If a photo changes, its older copy is kept in \"Previous versions\"."));
                 ui.label(theme::muted("A USB drive, a network drive or a cloud folder such as Dropbox. Stars and edits are saved too."));
 
                 ui.add_space(theme::S2);
@@ -1066,6 +1123,49 @@ mod tests {
         photo(&same, "same, edited", 3_000_000);
         back_up(&base, "lib.db", &[(&same, "P/same.jpg")]);
         assert_eq!(read(out.join("P/same.jpg")), "same, edited");
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_replaced_copy_is_kept() {
+        let base = scratch("versions");
+        let a = base.join("a/x.jpg");
+        let out = base.join("drive").join(FOLDER);
+        let kept = out.join(VERSIONS).join("P");
+        photo(&a, "good", 1_000_000);
+        back_up(&base, "lib.db", &[(&a, "P/x.jpg")]);
+        assert!(!out.join(VERSIONS).exists());
+        // Only its date changed: nothing worth keeping twice.
+        photo(&a, "good", 2_000_000);
+        back_up(&base, "lib.db", &[(&a, "P/x.jpg")]);
+        assert!(!out.join(VERSIONS).exists());
+        photo(&a, "damaged", 3_000_000);
+        back_up(&base, "lib.db", &[(&a, "P/x.jpg")]);
+        assert_eq!((read(out.join("P/x.jpg")), read(kept.join("x.jpg"))), ("damaged".into(), "good".into()));
+        photo(&a, "fixed", 4_000_000);
+        back_up(&base, "lib.db", &[(&a, "P/x.jpg")]);
+        assert_eq!(read(out.join("P/x.jpg")), "fixed");
+        assert_eq!((read(kept.join("x.jpg")), read(kept.join("x (2).jpg"))), ("good".into(), "damaged".into()));
+        // A backup with nothing new adds no versions.
+        back_up(&base, "lib.db", &[(&a, "P/x.jpg")]);
+        assert_eq!(fs::read_dir(&kept).unwrap().count(), 2);
+        // A watched folder of that name gets another one in the backup.
+        assert_eq!(folder_names(&["/a/Previous versions".to_string()], &[])[0].1, "Previous versions (2)");
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn the_good_copy_stays_when_it_cannot_be_kept() {
+        let base = scratch("blocked");
+        let a = base.join("a/x.jpg");
+        let out = base.join("drive").join(FOLDER);
+        photo(&a, "good", 1_000_000);
+        back_up(&base, "lib.db", &[(&a, "P/x.jpg")]);
+        fs::write(out.join(VERSIONS), "a file in the way").unwrap();
+        photo(&a, "damaged", 3_000_000);
+        assert!(copy_file(&a, &out, Path::new("P/x.jpg"), &AtomicBool::new(false)).is_err());
+        assert_eq!(read(out.join("P/x.jpg")), "good");
+        assert!(!out.join("P/x.jpg.photoloft-part").exists());
         let _ = fs::remove_dir_all(&base);
     }
 
