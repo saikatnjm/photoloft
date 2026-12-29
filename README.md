@@ -1,5 +1,7 @@
 # Photoloft
 
+[![Listed on Rustyard](https://rustyard.store/badge.svg)](https://rustyard.store/apps/photoloft/)
+
 **Your photos, at home on your computer.**
 
 A love letter to **Picasa**, the photo organizer Google retired in 2016. Photoloft brings back what
